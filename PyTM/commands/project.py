@@ -60,6 +60,28 @@ def print_paused(data_before, keep=None):
             )
 
 
+def print_summary(project_name, project_info):
+    """
+    Prints a project's tasks with their durations, and its total time.
+    """
+    tree = Tree(
+        f'[bold blue]{escape(project_name)}[/bold blue] ([i]{project_info.get("status", "")}[/i])'
+    )
+    tasks = project_info.get("tasks", {})
+    if project_info and not tasks:
+        tree.add("[red]No tasks yet.[/red]")
+    duration = 0
+    for task, t in tasks.items():
+        task_duration = int(round(task_handler.total_duration(t)))
+        duration += task_duration
+        tree.add(
+            f"[green]{escape(task)}[/green]: {get_duration_str(task_duration)} ([i]{t['status']}[/i])"
+        )
+    console.print(Panel.fit(tree))
+    # Below the panel rather than in its border, which cuts off long text.
+    console.print(f"[blue bold]Total time[/blue bold]: {get_duration_str(duration)}")
+
+
 def _stop_project(state, project_name, stop_project, stop_task):
     """
     Applies `stop_project`/`stop_task` to the project and its active task,
@@ -205,20 +227,9 @@ def summary(project_name):
     """
     - shows total time of the project with task and duration.
     """
-    project_info = project_handler.summary(data_handler.load_data(), project_name)
-    project_data = project_info.get("tasks", {})
-    tree = Tree(
-        f'[bold blue]{escape(project_name)}[/bold blue] ([i]{project_info.get("status", "")}[/i])'
+    print_summary(
+        project_name, project_handler.summary(data_handler.load_data(), project_name)
     )
-    duration = 0
-    for task, t in project_data.items():
-        task_duration = int(round(task_handler.total_duration(t)))
-        duration += task_duration
-        tree.add(
-            f"[green]{escape(task)}[/green]: {get_duration_str(task_duration)} ([i]{t['status']}[/i])"
-        )
-    console.print(Panel.fit(tree))
-    console.print(f"[blue bold]Total time[/blue bold]: {get_duration_str(duration)}")
 
 
 @project.command()

@@ -13,12 +13,11 @@ from rich.table import Table
 from rich.tree import Tree
 from rich.markup import escape
 from rich.panel import Panel
-from rich.layout import Layout
 
 from PyTM import __version__, settings
 from PyTM.commands.backup import backup
 from PyTM.commands.hook import hook
-from PyTM.commands.project import project, get_duration_str
+from PyTM.commands.project import get_duration_str, print_summary, project
 from PyTM.commands.task import task
 from PyTM.console import console
 from PyTM.core import data_handler, digest_handler, invoice_handler, task_handler
@@ -825,42 +824,13 @@ def summary():
     - shows summary of all projects.
     """
     data = data_handler.load_data()
-    layout = Layout()
-
-    count = 0
-    left, right = [], []
-    for project_name in data:
-        project_data = data.get(project_name, {}).get("tasks", {})
-        tree = Tree(
-            f'[bold blue]{escape(project_name)}[/bold blue] ([i]{data.get(project_name, {})["status"]}[/i])'
+    if not data:
+        console.print(
+            "[i]No projects yet. Run `pytm project start` to create one.[/i]"
         )
-        if project_data == {}:
-            tree.add("[red] No tasks yet. [/red]")
-            right.append(Panel(tree, title=f"{escape(project_name)}"))
-            continue
-        duration = 0
-        for task_name, t in project_data.items():
-            task_duration = int(round(task_handler.total_duration(t)))
-            duration += task_duration
-            tree.add(
-                f"[green]{escape(task_name)}[/green]: {get_duration_str(task_duration)} ([i]{t['status']}[/i])"
-            )
-        left.append(
-            Panel(
-                tree,
-                title=f"{escape(project_name)}",
-                subtitle=f"[blue bold]Total time[/blue bold]: {get_duration_str(duration)}",
-                expand=False,
-            )
-        )
-        count += 1
-    layout.split_row(  # *p)
-        Layout(name="left", size=45),
-        Layout(name="right", size=55),
-    )
-    layout["left"].split_column(*left)
-    layout["right"].split_column(*right)
-    console.print(layout)
+        return
+    for project_name, project_info in data.items():
+        print_summary(project_name, project_info)
 
 
 def _configured_week_start():
@@ -914,14 +884,10 @@ def _print_digest(title, window_start, window_end):
                 f"[green]{escape(task_name)}[/green]: "
                 f"{_format_signed_duration(info['seconds'])}{suffix}"
             )
+        console.print(Panel.fit(tree))
+        # Below the panel rather than in its border, which cuts off long text.
         console.print(
-            Panel(
-                tree,
-                title=escape(project_name),
-                subtitle=f"[blue bold]Subtotal[/blue bold]: "
-                f"{_format_signed_duration(project_total)}",
-                expand=False,
-            )
+            f"[blue bold]Subtotal[/blue bold]: {_format_signed_duration(project_total)}"
         )
     console.print(f"[bold blue]Total[/bold blue]: {_format_signed_duration(total)}")
     if has_legacy:

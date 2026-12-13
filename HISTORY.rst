@@ -121,6 +121,16 @@ History
 * added tests for invoice handler.
 * updated make command to update README coverage percentage while testing.
 
+0.0.20 (unreleased)
+-------------------
+
+* fixed `pytm summary` cutting off projects, tasks and totals that didn't
+  fit the terminal, and printing a stray `Layout(...)` box when every
+  project had tasks (or none did). Projects are now listed one below the
+  other, in the same format as `pytm project summary`.
+* fixed `pytm today` and `pytm week` cutting off a project's subtotal when
+  its task names are short.
+
 0.0.19 (2026-12-13)
 --------------------
 
