@@ -14,6 +14,10 @@ Then install PyTM as a standalone command-line tool::
 
     uv tool install python-pytm
 
+Upgrade to the latest version with::
+
+    uv tool upgrade python-pytm
+
 Or try it without installing anything::
 
     uvx --from python-pytm pytm --help

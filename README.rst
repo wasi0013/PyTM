@@ -28,7 +28,7 @@
 .. |DocsStats| image:: https://readthedocs.org/projects/pytm/badge/?version=latest
    :target: https://pytm.readthedocs.io/
    :alt: Documentation Status
-.. |coverage| image:: https://img.shields.io/badge/coverage-94%25-blue
+.. |coverage| image:: https://img.shields.io/badge/coverage-97%25-blue
    :target: https://pytm.readthedocs.io/
    :alt: Documentation Status
 
@@ -83,6 +83,13 @@ you too, so there's nothing else to install first.
 Check the version by typing the following in your terminal.::
 
      pytm --version
+
+* Upgrade to the latest version::
+
+    uv tool upgrade python-pytm
+
+  If you invoiced a project with a version before 0.0.20, also see
+  `Invoices made before 0.0.20`_.
 
 
 Basic commands
@@ -197,6 +204,11 @@ because none is needed::
 
     git clone git@github.com:you/pytm-backup.git ~/.pytm
 
+Git refuses to do this if ``~/.pytm`` already has files in it, which happens
+once you've run ``pytm`` on that machine. Move the folder out of the way first::
+
+    mv ~/.pytm ~/.pytm.old
+
 If you never configured a remote, commit-only backup protects against a
 corrupted write or an accidental ``rm``, but not against losing the
 machine itself — run ``pytm backup remote set`` and ``pytm backup push``
@@ -221,6 +233,15 @@ bills time that isn't on an earlier invoice; ``pytm invoice undo PROJECT_NAME``
 makes the last invoice's time billable again.
 Invoices are saved in ``~/.pytm/invoices`` and never overwrite an earlier one.
 A project marked as not billable is only invoiced with ``--force``.
+
+_`Invoices made before 0.0.20`: those versions didn't keep track of what was
+invoiced, so that time would be billed again. Run this once for each project you
+invoiced with one, with the last day you billed::
+
+    pytm invoice mark PROJECT_NAME --until YYYY-MM-DD
+
+Use the same command, with or without ``--until``, for time you billed some other
+way, such as with ``pytm invoice manual``.
 
 Check version::
 
