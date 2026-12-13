@@ -2,6 +2,7 @@ import os
 from functools import partial
 
 import click
+from rich.markup import escape
 from rich.table import Table
 
 from PyTM import settings
@@ -76,14 +77,22 @@ def link(project_name, path):
       exist yet.
     """
     target = hook_handler.normalize(path or os.getcwd())
-    data_handler.update(partial(project_handler.create, project_name=project_name))
+    data = data_handler.load_data()
+    if project_name not in data:
+        data_handler.update(partial(project_handler.create, project_name=project_name))
     state = data_handler.load_data(settings.state_filepath)
     links = state.setdefault("hooks", {}).setdefault("links", {})
     links[target] = project_name
     data_handler.save_data(state, settings.state_filepath)
     console.print(
-        f"Linked [blue]{target}[/blue] to [bold blue]{project_name}[/bold blue]."
+        f"Linked [blue]{escape(target)}[/blue] to [bold blue]{escape(project_name)}[/bold blue]."
     )
+    if project_handler.is_closed(data, project_name):
+        console.print(
+            f"[yellow]{escape(project_name)} is {project_handler.status(data, project_name)}, "
+            "so it won't be tracked until you start it with "
+            "`pytm project start`.[/yellow]"
+        )
 
 
 @hook.command()
@@ -102,9 +111,9 @@ def unlink(path):
     if target in links:
         del links[target]
         data_handler.save_data(state, settings.state_filepath)
-        console.print(f"Unlinked [blue]{target}[/blue].")
+        console.print(f"Unlinked [blue]{escape(target)}[/blue].")
     else:
-        console.print(f"[red bold]{target} isn't linked.")
+        console.print(f"[red bold]{escape(target)} isn't linked.")
 
 
 @hook.command(name="list")
@@ -124,7 +133,7 @@ def list_links():
     table.add_column("Path", style="blue")
     table.add_column("Project", style="bold blue")
     for path, project_name in sorted(links.items()):
-        table.add_row(path, project_name)
+        table.add_row(escape(path), escape(project_name))
     console.print(table)
 
 
@@ -157,8 +166,14 @@ def resolve(do_apply, path):
             project_name = hook_handler.resolve_project(links, cwd)
             branch = hook_handler.current_branch(cwd)
             if project_name:
-                suffix = f", task: {branch}" if branch else ""
-                console.print(f"project: {project_name}{suffix}")
+                suffix = f", task: {escape(branch)}" if branch else ""
+                console.print(f"project: {escape(project_name)}{suffix}")
+                data = data_handler.load_data()
+                if project_handler.is_closed(data, project_name):
+                    console.print(
+                        f"Not tracked: the project is "
+                        f"{project_handler.status(data, project_name)}."
+                    )
             else:
                 console.print("No link for this directory.")
             return
@@ -175,6 +190,11 @@ def resolve(do_apply, path):
             links = state.get("hooks", {}).get("links", {})
             project_name = hook_handler.resolve_project(links, cwd)
             if not project_name:
+                return
+            # Walking into the directory of a finished/aborted project must
+            # not reopen it and start billing again; that takes an explicit
+            # `pytm project start`.
+            if project_handler.is_closed(data_handler.load_data(), project_name):
                 return
             branch = hook_handler.current_branch(cwd)
 

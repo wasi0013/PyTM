@@ -11,6 +11,7 @@ import click
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 from rich.tree import Tree
+from rich.markup import escape
 from rich.panel import Panel
 from rich.layout import Layout
 
@@ -138,7 +139,7 @@ def save_invoice(html, title, invoice_number, non_interactive):
         return state
 
     data_handler.update(advance_number, settings.state_filepath)
-    console.print(f"The invoice is available in {html_file}")
+    console.print(f"The invoice is available in {escape(html_file)}")
     if not non_interactive:
         webbrowser.open(pathlib.Path(html_file).absolute().as_uri(), autoraise=True)
 
@@ -186,9 +187,9 @@ def init():
     - initializes & prints data files & folder.
     """
     console.print("[green on white]\nDone.")
-    console.print(f"PyTM Data is stored in: {settings.data_folder}")
-    console.print(f"Data file: {settings.data_filepath}")
-    console.print(f"State file: {settings.state_filepath}")
+    console.print(f"PyTM Data is stored in: {escape(settings.data_folder)}")
+    console.print(f"Data file: {escape(settings.data_filepath)}")
+    console.print(f"State file: {escape(settings.state_filepath)}")
     console.print(
         "\n[bold blue i on white]You also might want to run: `pytm config user` to configure default user data.[/bold blue i on white]"
     )
@@ -207,18 +208,43 @@ def show():
     table.add_column("Status")
     for key, value in data.items():
         table.add_row(
-            key,
+            escape(key),
             f'{datetime.datetime.fromisoformat(value["created_at"]).strftime("%Y, %B, %d, %H:%M:%S %p")}',
             value["status"],
         )
     message = ""
     if state.get(settings.CURRENT_PROJECT):
-        message += f"Active Project: [bold blue]{state[settings.CURRENT_PROJECT]}[/bold blue]\n"
+        message += f"Active Project: [bold blue]{escape(state[settings.CURRENT_PROJECT])}[/bold blue]\n"
     if state.get(settings.CURRENT_TASK):
-        message += f"Active Task: [bold green]{state[settings.CURRENT_TASK]}"
+        message += f"Active Task: [bold green]{escape(state[settings.CURRENT_TASK])}"
     if message:
         console.print(message)
     console.print(table)
+
+
+def _saved_config(section):
+    state = data_handler.load_data(settings.state_filepath)
+    return state.get("config", {}).get(section, {})
+
+
+def _changed(before, answers):
+    return {k: v for k, v in answers.items() if k not in before or before[k] != v}
+
+
+def _save_config(section, before, answers):
+    """
+    Applies only the changed `answers` to a fresh copy of the state, as one
+    locked update. Prompts can stay open for minutes while other terminals
+    (or shell hooks) keep tracking, so saving the state that was loaded
+    before prompting would undo everything they did in the meantime.
+    """
+
+    def save(state):
+        saved = state.setdefault("config", {}).setdefault(section, {})
+        saved.update(_changed(before, answers))
+        return state
+
+    data_handler.update(save, settings.state_filepath)
 
 
 @click.group(invoke_without_command=True)
@@ -263,28 +289,24 @@ def user(
     """
     - config default user.
     """
-    state = data_handler.load_data(settings.state_filepath)
-    current_user = {}
-    if state.get("config"):
-        current_user = state.get("config").get("user", {})
-    else:
-        state["config"] = dict()
-    current_user["name"] = prompt_value(
+    current_user = _saved_config("user")
+    answers = {}
+    answers["name"] = prompt_value(
         name, "Name", current_user.get("name", ""), non_interactive
     )
-    current_user["email"] = prompt_value(
+    answers["email"] = prompt_value(
         email, "Email", current_user.get("email", ""), non_interactive
     )
-    current_user["phone"] = prompt_value(
+    answers["phone"] = prompt_value(
         phone, "Phone", current_user.get("phone", ""), non_interactive
     )
-    current_user["address"] = prompt_value(
+    answers["address"] = prompt_value(
         address, "Address", current_user.get("address", ""), non_interactive
     )
-    current_user["website"] = prompt_value(
+    answers["website"] = prompt_value(
         website, "Website", current_user.get("website", ""), non_interactive
     )
-    current_user["hourly_rate"] = prompt_value(
+    answers["hourly_rate"] = prompt_value(
         hourly_rate,
         "Hourly rate in USD",
         current_user.get("hourly_rate", ""),
@@ -292,17 +314,16 @@ def user(
     )
     default_week_start = current_user.get("week_start", settings.DEFAULT_WEEK_START)
     if week_start is not None:
-        current_user["week_start"] = week_start
+        answers["week_start"] = week_start
     elif non_interactive:
-        current_user["week_start"] = default_week_start
+        answers["week_start"] = default_week_start
     else:
-        current_user["week_start"] = Prompt.ask(
+        answers["week_start"] = Prompt.ask(
             "Week start day",
             choices=list(settings.WEEKDAYS),
             default=default_week_start,
         )
-    state["config"]["user"] = current_user
-    data_handler.save_data(state, settings.state_filepath)
+    _save_config("user", current_user, answers)
     console.print("\n[green]Default user info updated.")
 
 
@@ -326,45 +347,42 @@ def config_invoice(title, logo, foot_note, invoice_number, non_interactive):
     """
     - configure invoice texts and logo.
     """
-    state = data_handler.load_data(settings.state_filepath)
-    invoice = {}
-    if state.get("config"):
-        invoice = state.get("config").get("invoice", {})
-    else:
-        state["config"] = dict()
-    invoice["title"] = prompt_value(
-        title, "Invoice Title", invoice.get("title", "Invoice"), non_interactive
+    saved = _saved_config("invoice")
+    answers = {}
+    answers["title"] = prompt_value(
+        title, "Invoice Title", saved.get("title", "Invoice"), non_interactive
     )
-    invoice["logo"] = prompt_value(
+    answers["logo"] = prompt_value(
         logo,
         "Absolute path of a logo in .png format",
-        invoice.get("logo", ""),
+        saved.get("logo", ""),
         non_interactive,
     )
-    if invoice["logo"]:
+    if answers["logo"]:
         try:
             shutil.copy2(
-                invoice["logo"], os.path.join(settings.data_folder, "invoice-logo.png")
+                answers["logo"], os.path.join(settings.data_folder, "invoice-logo.png")
             )
-            invoice["logo"] = os.path.join(settings.data_folder, "invoice-logo.png")
+            answers["logo"] = os.path.join(settings.data_folder, "invoice-logo.png")
+        except shutil.SameFileError:
+            pass  # keeping the logo that's already saved
         except Exception as _:
             console.print("[bold red] Error occured while saving the logo.")
             console.print_exception()
 
-    invoice["foot_note"] = prompt_value(
+    answers["foot_note"] = prompt_value(
         foot_note,
         "Foot Note?",
-        invoice.get("foot_note", "Thank you for your business."),
+        saved.get("foot_note", "Thank you for your business."),
         non_interactive,
     )
-    invoice["invoice_number"] = prompt_value(
+    answers["invoice_number"] = prompt_value(
         invoice_number,
         "Default invoice number to start from? (integer)",
-        "13",
+        saved.get("invoice_number", "13"),
         non_interactive,
     )
-    state["config"]["invoice"] = invoice
-    data_handler.save_data(state, settings.state_filepath)
+    _save_config("invoice", saved, answers)
     console.print("\n[green]invoice texts are updated.")
 
 
@@ -406,40 +424,47 @@ def config_project(
     """
     - config project meta data.
     """
-    data = data_handler.load_data()
-    if data.get(project_name):
-        meta = data.get(project_name).get("meta", {})
-        meta["title"] = prompt_value(
-            title, "Project Title", meta.get("title", ""), non_interactive
-        )
-        meta["billable"] = confirm_value(
-            billable, "Billable?", meta.get("billable", True), non_interactive
-        )
-        meta["client_name"] = prompt_value(
-            client_name, "Client Name", meta.get("client_name", ""), non_interactive
-        )
-        meta["client_email"] = prompt_value(
-            client_email, "Client Email", meta.get("client_email", ""), non_interactive
-        )
-        meta["client_phone"] = prompt_value(
-            client_phone, "Client Phone", meta.get("client_phone", ""), non_interactive
-        )
-        meta["client_address"] = prompt_value(
-            client_address,
-            "Client Address",
-            meta.get("client_address", ""),
-            non_interactive,
-        )
-        meta["client_website"] = prompt_value(
-            client_website,
-            "Client Website",
-            meta.get("client_website", ""),
-            non_interactive,
-        )
-        data[project_name]["meta"] = meta
-    else:
-        console.print(f"[bold red] Project {project_name} doesn't exist.")
-    data_handler.save_data(data)
+    project = data_handler.load_data().get(project_name)
+    if not project:
+        raise click.ClickException(f"Project {project_name} doesn't exist.")
+    meta = project.get("meta", {})
+    answers = {}
+    answers["title"] = prompt_value(
+        title, "Project Title", meta.get("title", ""), non_interactive
+    )
+    answers["billable"] = confirm_value(
+        billable, "Billable?", meta.get("billable", True), non_interactive
+    )
+    answers["client_name"] = prompt_value(
+        client_name, "Client Name", meta.get("client_name", ""), non_interactive
+    )
+    answers["client_email"] = prompt_value(
+        client_email, "Client Email", meta.get("client_email", ""), non_interactive
+    )
+    answers["client_phone"] = prompt_value(
+        client_phone, "Client Phone", meta.get("client_phone", ""), non_interactive
+    )
+    answers["client_address"] = prompt_value(
+        client_address,
+        "Client Address",
+        meta.get("client_address", ""),
+        non_interactive,
+    )
+    answers["client_website"] = prompt_value(
+        client_website,
+        "Client Website",
+        meta.get("client_website", ""),
+        non_interactive,
+    )
+
+    def save_meta(data):
+        # Removed or renamed while the prompts were open.
+        if project_name not in data:
+            raise click.ClickException(f"Project {project_name} no longer exists.")
+        data[project_name].setdefault("meta", {}).update(_changed(meta, answers))
+        return data
+
+    data_handler.update(save_meta)
     console.print("\n[green]Project Meta data updated.")
 
 
@@ -459,6 +484,12 @@ def invoice(ctx):
 
 @invoice.command()
 @click.argument("project_name")
+@click.option(
+    "--force",
+    is_flag=True,
+    default=False,
+    help="Generate the invoice even if the project is marked as not billable.",
+)
 @click.option("--invoice-number", "invoice_number", default=None)
 @click.option("--title", default=None, help="Invoice title.")
 @click.option("--foot-note", "foot_note", default=None)
@@ -487,6 +518,7 @@ def invoice(ctx):
 )
 def auto(
     project_name,
+    force,
     invoice_number,
     title,
     foot_note,
@@ -512,8 +544,13 @@ def auto(
     """
     data = data_handler.load_data()
     if not data.get(project_name):
-        console.print(f"[bold red] {project_name} doesn't exist.")
-        return None
+        console.print(f"[bold red] {escape(project_name)} doesn't exist.")
+        return
+    if not force and not data[project_name].get("meta", {}).get("billable", True):
+        raise click.ClickException(
+            f"{project_name} is marked as not billable. Pass --force to invoice it "
+            f"anyway, or run `pytm config project {project_name} --billable`."
+        )
     state = data_handler.load_data(settings.state_filepath)
     config = state.get("config", {})
     user = config.get("user", {})
@@ -538,7 +575,7 @@ def auto(
     for running_project, task_name, _ in task_handler.running_tasks(data):
         if running_project == project_name:
             console.print(
-                f"[yellow]{task_name} is still running; "
+                f"[yellow]{escape(task_name)} is still running; "
                 "it's billed up to this moment.[/yellow]"
             )
 
@@ -795,23 +832,23 @@ def summary():
     for project_name in data:
         project_data = data.get(project_name, {}).get("tasks", {})
         tree = Tree(
-            f'[bold blue]{project_name}[/bold blue] ([i]{data.get(project_name, {})["status"]}[/i])'
+            f'[bold blue]{escape(project_name)}[/bold blue] ([i]{data.get(project_name, {})["status"]}[/i])'
         )
         if project_data == {}:
             tree.add("[red] No tasks yet. [/red]")
-            right.append(Panel(tree, title=f"{project_name}"))
+            right.append(Panel(tree, title=f"{escape(project_name)}"))
             continue
         duration = 0
         for task_name, t in project_data.items():
             task_duration = int(round(task_handler.total_duration(t)))
             duration += task_duration
             tree.add(
-                f"[green]{task_name}[/green]: {get_duration_str(task_duration)} ([i]{t['status']}[/i])"
+                f"[green]{escape(task_name)}[/green]: {get_duration_str(task_duration)} ([i]{t['status']}[/i])"
             )
         left.append(
             Panel(
                 tree,
-                title=f"{project_name}",
+                title=f"{escape(project_name)}",
                 subtitle=f"[blue bold]Total time[/blue bold]: {get_duration_str(duration)}",
                 expand=False,
             )
@@ -866,7 +903,7 @@ def _print_digest(title, window_start, window_end):
     total = 0
     has_legacy = False
     for project_name, tasks in breakdown.items():
-        tree = Tree(f"[bold blue]{project_name}[/bold blue]")
+        tree = Tree(f"[bold blue]{escape(project_name)}[/bold blue]")
         project_total = 0
         for task_name, info in tasks.items():
             project_total += info["seconds"]
@@ -874,13 +911,13 @@ def _print_digest(title, window_start, window_end):
             has_legacy = has_legacy or info["legacy"]
             suffix = " [i](legacy, approximate)[/i]" if info["legacy"] else ""
             tree.add(
-                f"[green]{task_name}[/green]: "
+                f"[green]{escape(task_name)}[/green]: "
                 f"{_format_signed_duration(info['seconds'])}{suffix}"
             )
         console.print(
             Panel(
                 tree,
-                title=project_name,
+                title=escape(project_name),
                 subtitle=f"[blue bold]Subtotal[/blue bold]: "
                 f"{_format_signed_duration(project_total)}",
                 expand=False,

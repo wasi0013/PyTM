@@ -1,6 +1,7 @@
 from functools import partial
 
 import click
+from rich.markup import escape
 from rich.panel import Panel
 from rich.tree import Tree
 
@@ -42,8 +43,8 @@ def print_paused(data_before, keep=None):
         if (project_name, task_name) == keep:
             continue
         console.print(
-            f"Paused task: [green]{task_name}[/green] "
-            f"([bold blue]{project_name}[/bold blue]) "
+            f"Paused task: [green]{escape(task_name)}[/green] "
+            f"([bold blue]{escape(project_name)}[/bold blue]) "
             f"after {get_duration_str(int(round(seconds)))}."
         )
         if seconds >= LONG_SESSION_SECONDS:
@@ -53,7 +54,7 @@ def print_paused(data_before, keep=None):
             )
             # Unwrapped and on its own line, so it can be copied.
             console.print(
-                f"  pytm task edit '{task_name}' --project '{project_name}' "
+                f"  pytm task edit '{escape(task_name)}' --project '{escape(project_name)}' "
                 "--duration HOURS",
                 soft_wrap=True,
             )
@@ -102,7 +103,7 @@ def abort():
     project_name = state.get(settings.CURRENT_PROJECT)
     if project_name:
         _stop_project(state, project_name, project_handler.abort, task_handler.abort)
-        console.print(f"[bold blue]{project_name}[/bold blue] aborted.")
+        console.print(f"[bold blue]{escape(project_name)}[/bold blue] aborted.")
     else:
         console.print("[bold red]No active project.")
 
@@ -116,7 +117,7 @@ def finish():
     project_name = state.get(settings.CURRENT_PROJECT)
     if project_name:
         _stop_project(state, project_name, project_handler.finish, task_handler.finish)
-        console.print(f"[bold blue]{project_name}[/bold blue] finished.")
+        console.print(f"[bold blue]{escape(project_name)}[/bold blue] finished.")
     else:
         console.print("[bold red]No active project.")
 
@@ -130,7 +131,7 @@ def pause():
     project_name = state.get(settings.CURRENT_PROJECT)
     if project_name:
         _stop_project(state, project_name, project_handler.pause, task_handler.pause)
-        console.print(f"[bold blue]{project_name}[/bold blue] paused.")
+        console.print(f"[bold blue]{escape(project_name)}[/bold blue] paused.")
     else:
         console.print("[bold red]No active project.")
 
@@ -165,10 +166,10 @@ def start(project_name):
     state[settings.CURRENT_TASK] = active_task
     data_handler.save_data(state, settings.state_filepath)
     print_paused(data, keep=keep)
-    console.print(f"[bold blue]{project_name}[/bold blue] started.")
+    console.print(f"[bold blue]{escape(project_name)}[/bold blue] started.")
     if project_name not in data.keys():
         console.print(
-            f"\n[bold blue i on white]You also might want to run: `pytm config project {project_name}` to configure project meta data.[/bold blue i on white]"
+            f"\n[bold blue i on white]You also might want to run: `pytm config project {escape(project_name)}` to configure project meta data.[/bold blue i on white]"
         )
 
 
@@ -184,7 +185,7 @@ def remove(project_name):
         state[settings.CURRENT_PROJECT] = ""
         state[settings.CURRENT_TASK] = ""
         data_handler.save_data(state, settings.state_filepath)
-    console.print(f"[bold blue]{project_name}[/bold blue] removed.")
+    console.print(f"[bold blue]{escape(project_name)}[/bold blue] removed.")
 
 
 @project.command()
@@ -194,7 +195,7 @@ def status(project_name):
     - of the project (running, paused, finished, etc).
     """
     console.print(
-        f"[bold blue]{project_name}[/bold blue] status: {project_handler.status(data_handler.load_data(), project_name)}"
+        f"[bold blue]{escape(project_name)}[/bold blue] status: {project_handler.status(data_handler.load_data(), project_name)}"
     )
 
 
@@ -207,14 +208,14 @@ def summary(project_name):
     project_info = project_handler.summary(data_handler.load_data(), project_name)
     project_data = project_info.get("tasks", {})
     tree = Tree(
-        f'[bold blue]{project_name}[/bold blue] ([i]{project_info.get("status", "")}[/i])'
+        f'[bold blue]{escape(project_name)}[/bold blue] ([i]{project_info.get("status", "")}[/i])'
     )
     duration = 0
     for task, t in project_data.items():
         task_duration = int(round(task_handler.total_duration(t)))
         duration += task_duration
         tree.add(
-            f"[green]{task}[/green]: {get_duration_str(task_duration)} ([i]{t['status']}[/i])"
+            f"[green]{escape(task)}[/green]: {get_duration_str(task_duration)} ([i]{t['status']}[/i])"
         )
     console.print(Panel.fit(tree))
     console.print(f"[blue bold]Total time[/blue bold]: {get_duration_str(duration)}")
@@ -243,18 +244,20 @@ def rename(project_name, new_name):
 
     if not data.get(project_name):
         console.print(
-            f"[bold red] {project_name} doesn't exists. Make sure the spelling is correct."
+            f"[bold red] {escape(project_name)} doesn't exists. Make sure the spelling is correct."
         )
         return
     if data.get(new_name):
         console.print(
-            f"[bold red] {new_name} already exists. Choose a different project name."
+            f"[bold red] {escape(new_name)} already exists. Choose a different project name."
         )
         return
     data_handler.update(
         partial(project_handler.rename, project_name=project_name, new_name=new_name)
     )
-    console.print(f"The project: {project_name} is renamed to {new_name}.")
+    console.print(
+        f"The project: {escape(project_name)} is renamed to {escape(new_name)}."
+    )
     if state.get(settings.CURRENT_PROJECT) == project_name:
         state[settings.CURRENT_PROJECT] = new_name
         data_handler.save_data(state, settings.state_filepath)

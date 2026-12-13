@@ -243,3 +243,34 @@ def test_backup_never_touches_unrelated_directories(pytm_home, tmp_path, monkeyp
     outside = tmp_path / "outside.json"
     data_handler.save_data({"a": 1}, str(outside))
     assert calls == []
+
+
+def test_auto_commit_ignores_global_signing_and_hooks(pytm_home, tmp_path, monkeypatch):
+    """
+    Regression: a global `commit.gpgsign` whose key isn't usable, or a
+    failing global hook, made every automatic commit fail silently.
+    """
+    hooks = tmp_path / "hooks"
+    hooks.mkdir()
+    (hooks / "pre-commit").write_text("#!/bin/sh\nexit 1\n")
+    (hooks / "pre-commit").chmod(0o755)
+    gitconfig = tmp_path / "gitconfig"
+    gitconfig.write_text(
+        "[commit]\n\tgpgsign = true\n[gpg]\n\tprogram = /nonexistent\n"
+        f"[core]\n\thooksPath = {hooks.as_posix()}\n"
+    )
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(gitconfig))
+    runner = CliRunner()
+    assert runner.invoke(cli, ["backup", "enable"]).exit_code == 0
+    runner.invoke(cli, ["project", "start", "proj-a"])
+    assert backup_handler.has_uncommitted_changes(str(pytm_home)) is False
+
+
+def test_backup_status_reports_a_failed_automatic_commit(pytm_home, monkeypatch):
+    runner = CliRunner()
+    runner.invoke(cli, ["backup", "enable"])
+    assert "didn't go through" not in runner.invoke(cli, ["backup", "status"]).output
+    monkeypatch.setattr(backup_handler, "commit_all", lambda *a, **k: False)
+    runner.invoke(cli, ["project", "start", "proj-a"])
+    result = runner.invoke(cli, ["backup", "status"])
+    assert "didn't go through" in result.output

@@ -1,5 +1,8 @@
+import math
+
 import click
 from functools import partial
+from rich.markup import escape
 from PyTM.core import task_handler
 from PyTM.core import data_handler
 from PyTM import settings
@@ -38,7 +41,7 @@ def abort():
             )
             state[settings.CURRENT_TASK] = ""
             data_handler.save_data(state, settings.state_filepath)
-            console.print(f"Aborted Task [green]{task_name}[/green].")
+            console.print(f"Aborted Task [green]{escape(task_name)}[/green].")
         else:
             console.print("[red bold]No active task.")
     else:
@@ -62,7 +65,7 @@ def finish():
             )
             state[settings.CURRENT_TASK] = ""
             data_handler.save_data(state, settings.state_filepath)
-            console.print(f"Finished task: [green]{task_name}[/green].")
+            console.print(f"Finished task: [green]{escape(task_name)}[/green].")
         else:
             console.print("[red bold]No active task.")
     else:
@@ -86,7 +89,7 @@ def pause():
             )
             state[settings.CURRENT_TASK] = ""
             data_handler.save_data(state, settings.state_filepath)
-            console.print(f"Paused task: [green]{task_name}[/green].")
+            console.print(f"Paused task: [green]{escape(task_name)}[/green].")
         else:
             console.print("[red bold]No active task.")
     else:
@@ -116,7 +119,7 @@ def start(task_name):
         state[settings.CURRENT_TASK] = task_name
         data_handler.save_data(state, settings.state_filepath)
         print_paused(data, keep=(project_name, task_name))
-        console.print(f"Started task: [green]{task_name}[/green].")
+        console.print(f"Started task: [green]{escape(task_name)}[/green].")
     else:
         console.print("[red bold]No active project.")
 
@@ -138,7 +141,7 @@ def remove(project_name, task_name):
     ):
         state[settings.CURRENT_TASK] = ""
         data_handler.save_data(state, settings.state_filepath)
-    console.print(f"Removed task [green]{task_name}[/green].")
+    console.print(f"Removed task [green]{escape(task_name)}[/green].")
 
 
 @task.command()
@@ -153,7 +156,7 @@ def status():
     if project_name:
         if task_name:
             console.print(
-                f"Status of [green]{task_name}[/green]: {task_handler.status(data_handler.load_data(), project_name=project_name, task_name=task_name)}"
+                f"Status of [green]{escape(task_name)}[/green]: {task_handler.status(data_handler.load_data(), project_name=project_name, task_name=task_name)}"
             )
         else:
             console.print("[red bold]No active task.")
@@ -174,13 +177,13 @@ def switch(task_name):
         return
     data = data_handler.load_data()
     if not data.get(project_name):
-        console.print(f"[bold red]Project {project_name} doesn't exist.")
+        console.print(f"[bold red]Project {escape(project_name)} doesn't exist.")
         state[settings.CURRENT_PROJECT] = ""
         data_handler.save_data(state, settings.state_filepath)
         return
     from_task_name = state.get(settings.CURRENT_TASK)
     if from_task_name == task_name:
-        console.print(f"[green]{task_name}[/green] is already the active task.")
+        console.print(f"[green]{escape(task_name)}[/green] is already the active task.")
         return
     data_handler.update(
         partial(
@@ -193,10 +196,16 @@ def switch(task_name):
     data_handler.save_data(state, settings.state_filepath)
     if from_task_name:
         console.print(
-            f"Switched from [green]{from_task_name}[/green] to [green]{task_name}[/green]."
+            f"Switched from [green]{escape(from_task_name)}[/green] to [green]{escape(task_name)}[/green]."
         )
     else:
-        console.print(f"Switched to [green]{task_name}[/green].")
+        console.print(f"Switched to [green]{escape(task_name)}[/green].")
+
+
+def _valid_hours(ctx, param, value):
+    if value is not None and not (math.isfinite(value) and value >= 0):
+        raise click.BadParameter("must be 0 or more hours.")
+    return value
 
 
 @task.command()
@@ -206,6 +215,7 @@ def switch(task_name):
     "duration_hours",
     type=float,
     default=None,
+    callback=_valid_hours,
     help="Correct this task's total logged duration, in hours. Recorded as a "
     "dated adjustment so `today`/`week` digests stay consistent with the "
     "corrected total instead of drifting from it.",
@@ -230,10 +240,10 @@ def edit(task_name, duration_hours, project_name):
         return
     data = data_handler.load_data()
     if not data.get(project_name):
-        console.print(f"[bold red]Project {project_name} doesn't exist.")
+        console.print(f"[bold red]Project {escape(project_name)} doesn't exist.")
         return
     if task_name not in data.get(project_name).get("tasks", {}):
-        console.print(f"[bold red]{task_name} doesn't exist.")
+        console.print(f"[bold red]{escape(task_name)} doesn't exist.")
         return
     data_handler.update(
         partial(
@@ -244,7 +254,7 @@ def edit(task_name, duration_hours, project_name):
         )
     )
     console.print(
-        f"Updated [green]{task_name}[/green] duration to {duration_hours} hours."
+        f"Updated [green]{escape(task_name)}[/green] duration to {duration_hours} hours."
     )
 
 
@@ -260,15 +270,17 @@ def rename(task_name, new_name):
     project_name = state.get(settings.CURRENT_PROJECT)
     if project_name:
         if not data.get(project_name):
-            console.print(f"[red bold]Project {project_name} doesn't exist.")
+            console.print(f"[red bold]Project {escape(project_name)} doesn't exist.")
             state[settings.CURRENT_PROJECT] = ""
             data_handler.save_data(state, settings.state_filepath)
             return
         if task_name not in data.get(project_name).get("tasks", []):
-            console.print(f"[bold red] {task_name} doesn't exists.")
+            console.print(f"[bold red] {escape(task_name)} doesn't exists.")
             return
         if new_name in data.get(project_name).get("tasks", []):
-            console.print(f"Task {new_name} already exists. Choose a different name.")
+            console.print(
+                f"Task {escape(new_name)} already exists. Choose a different name."
+            )
             return
         data_handler.update(
             partial(
@@ -281,6 +293,8 @@ def rename(task_name, new_name):
         if state.get(settings.CURRENT_TASK) == task_name:
             state[settings.CURRENT_TASK] = new_name
             data_handler.save_data(state, settings.state_filepath)
-        console.print(f"Renamed task: [green]{task_name}[/green] to {new_name}.")
+        console.print(
+            f"Renamed task: [green]{escape(task_name)}[/green] to {escape(new_name)}."
+        )
     else:
         console.print("[red bold]No active project.")

@@ -28,7 +28,7 @@
 .. |DocsStats| image:: https://readthedocs.org/projects/pytm/badge/?version=latest
    :target: https://pytm.readthedocs.io/
    :alt: Documentation Status
-.. |coverage| image:: https://img.shields.io/badge/coverage-91%25-blue
+.. |coverage| image:: https://img.shields.io/badge/coverage-94%25-blue
    :target: https://pytm.readthedocs.io/
    :alt: Documentation Status
 
@@ -143,6 +143,8 @@ git branch you're on — opt-in, per directory, no auto-detection.
   subdirectories) starts/resumes its project, and switching git branch
   there switches to a task named after the branch. Directories that were
   never linked are left untouched — nothing is inferred automatically.
+  Finished and aborted projects aren't reopened by the hook; run
+  ``pytm project start`` to track them again.
 
 * Manage links: :code:`pytm hook list`, :code:`pytm hook unlink`
 * See what a directory would resolve to without applying it: :code:`pytm hook resolve`
@@ -207,6 +209,7 @@ Generate Invoice::
     pytm invoice manual
 
 Invoices are saved in ``~/.pytm/invoices`` and never overwrite an earlier one.
+A project marked as not billable is only invoiced with ``--force``.
 
 Check version::
 

@@ -167,6 +167,26 @@ History
   longer uses up an invoice number. A ``/`` in an invoice title works.
 * text on invoices is now HTML-escaped, so ``&`` and ``<`` show up
   correctly. HTML in a foot note is shown as plain text.
+* **Data loss fix:** ``config project``, ``config user`` and ``config
+  invoice`` no longer undo what other terminals or shell hooks tracked
+  while their prompts were open.
+* ``config invoice`` keeps the current invoice number unless you change
+  it. It used to fall back to 13, so numbers were handed out twice. It
+  also no longer prints an error when you keep the saved logo.
+* ``config project`` on a project that doesn't exist exits with an error
+  instead of reporting success.
+* ``pytm backup`` ignores global git commit signing and hooks, which could
+  silently stop the automatic commits. ``backup status`` now says so when
+  an automatic commit didn't go through.
+* the shell hook, and ``hook link``, no longer reopen a finished or
+  aborted project. Run ``pytm project start`` to track it again.
+* ``invoice auto`` refuses a project marked as not billable, unless you
+  pass ``--force``. The setting used to have no effect.
+* resuming a task finished before 0.0.18 no longer drops its earlier time
+  from ``today``/``week``.
+* ``task edit`` rejects a negative duration.
+* names containing square brackets, like ``api [v2]``, are shown in full
+  instead of being cut or crashing.
 * ``project remove`` clears the active task, and ``task remove`` no longer
   clears it when a task of the same name is removed from another project.
 * declared the Python 3.12+ requirement. Earlier versions could be

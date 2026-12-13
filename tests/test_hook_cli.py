@@ -1,6 +1,7 @@
 import subprocess
 from functools import partial
 
+import pytest
 from click.testing import CliRunner
 
 from PyTM import settings
@@ -169,6 +170,30 @@ def test_hook_resolve_apply_pauses_old_projects_task_on_switch(pytm_home, tmp_pa
     assert data["proj-b"]["tasks"]["main"]["status"] == "running"
     state = data_handler.load_data(settings.state_filepath)
     assert state[settings.CURRENT_PROJECT] == "proj-b"
+
+
+@pytest.mark.parametrize("command", ["finish", "abort"])
+def test_hook_does_not_reopen_a_closed_project(pytm_home, tmp_path, command):
+    runner = CliRunner()
+    repo = make_git_repo(tmp_path / "repo-a", branch="main")
+    runner.invoke(cli, ["hook", "link", "proj-a", "--path", repo])
+    runner.invoke(cli, ["hook", "resolve", "--apply", "--path", repo])
+    runner.invoke(cli, ["project", command])
+    closed = data_handler.load_data()
+
+    result = runner.invoke(cli, ["hook", "link", "proj-a", "--path", repo])
+    assert "won't be tracked" in result.output
+    runner.invoke(cli, ["hook", "resolve", "--apply", "--path", repo])
+    assert data_handler.load_data() == closed
+    state = data_handler.load_data(settings.state_filepath)
+    assert state[settings.CURRENT_PROJECT] == ""
+    result = runner.invoke(cli, ["hook", "resolve", "--path", repo])
+    assert "Not tracked" in result.output
+
+    # An explicit start makes the hook track it again.
+    runner.invoke(cli, ["project", "start", "proj-a"])
+    runner.invoke(cli, ["hook", "resolve", "--apply", "--path", repo])
+    assert data_handler.load_data()["proj-a"]["tasks"]["main"]["status"] == "running"
 
 
 def test_hook_resolve_dry_run_does_not_mutate_state(pytm_home, tmp_path):

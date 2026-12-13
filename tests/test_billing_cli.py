@@ -160,6 +160,46 @@ def test_edit_on_a_running_task_sets_the_total_as_of_now(pytm_home):
     assert logged == pytest.approx(task["duration"])
 
 
+@pytest.mark.parametrize("hours", ["-3", "nan", "inf"])
+def test_edit_rejects_an_impossible_duration(pytm_home, hours):
+    run("project", "start", "demo")
+    run("task", "start", "a")
+    before = tasks_of("demo")["a"]
+    run("task", "edit", "a", f"--duration={hours}", exit_code=2)
+    assert tasks_of("demo")["a"] == before
+
+
+def test_resuming_a_legacy_task_keeps_its_earlier_time_in_today(pytm_home):
+    run("project", "start", "demo")
+    now = f"{datetime.datetime.now()}"
+
+    # As written by 0.0.17 and earlier: no `sessions`.
+    def add_legacy(data):
+        data["demo"]["tasks"]["old"] = {
+            "created_at": now,
+            "status": settings.FINISHED,
+            "duration": 7200,
+            "since": "",
+            "finished_at": now,
+        }
+        return data
+
+    data_handler.update(add_legacy)
+    run("task", "start", "old")
+    run("task", "finish")
+    assert "Total: 2 hours 00 mins" in run("today").output
+
+
+def test_not_billable_project_is_only_invoiced_with_force(pytm_home):
+    run("project", "start", "demo")
+    run("config", "project", "demo", "--not-billable", "--non-interactive")
+    result = invoice("demo", "--hourly-rate", "1", exit_code=1)
+    assert "not billable" in result.output
+    assert invoices(pytm_home) == []
+    invoice("demo", "--hourly-rate", "1", "--force")
+    assert invoices(pytm_home) == ["Invoice.html"]
+
+
 def test_running_task_is_counted_in_summaries_and_invoice(pytm_home):
     run("project", "start", "demo")
     run("task", "start", "a")

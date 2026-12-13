@@ -1,6 +1,7 @@
 import os
 
 import click
+from rich.markup import escape
 
 from PyTM import settings
 from PyTM.console import console
@@ -45,7 +46,7 @@ def enable():
     _backup_config(state)["enabled"] = True
     data_handler.save_data(state, settings.state_filepath)
     console.print(
-        f"[green]Backup enabled.[/green] {repo_root} is now a git repo; "
+        f"[green]Backup enabled.[/green] {escape(repo_root)} is now a git repo; "
         "every write is committed automatically."
     )
     console.print(
@@ -106,7 +107,7 @@ def status():
     if not backup_handler.is_repo(repo_root):
         console.print("[i]No git repo yet. Run `pytm backup enable`.[/i]")
         return
-    console.print(f"Repo: [blue]{repo_root}[/blue]")
+    console.print(f"Repo: [blue]{escape(repo_root)}[/blue]")
     dirty = backup_handler.has_uncommitted_changes(repo_root)
     if dirty is None:
         console.print("[red]Could not read git status.[/red]")
@@ -119,11 +120,16 @@ def status():
                 else "[green]clean[/green]"
             )
         )
+    if enabled and dirty:
+        console.print(
+            "[yellow]The last automatic commit didn't go through. "
+            "Run `pytm backup commit` to retry.[/yellow]"
+        )
     commit_info = backup_handler.last_commit_info(repo_root)
     if commit_info:
         console.print(
             f"Last commit: [bold]{commit_info['hash'][:8]}[/bold] "
-            f"{commit_info['date']} — {commit_info['message']}"
+            f"{commit_info['date']} — {escape(commit_info['message'])}"
         )
     else:
         console.print("[i]No commits yet.[/i]")
@@ -131,7 +137,7 @@ def status():
     if remote_name:
         url = backup_handler.get_remote_url(repo_root, remote_name)
         console.print(
-            f"Remote: [blue]{remote_name}[/blue] -> {url or '[red]missing[/red]'}"
+            f"Remote: [blue]{escape(remote_name)}[/blue] -> {escape(url) if url else '[red]missing[/red]'}"
         )
     else:
         console.print(
@@ -169,7 +175,7 @@ def remote_set(url, name):
     _backup_config(state)["remote_name"] = name
     data_handler.save_data(state, settings.state_filepath)
     console.print(
-        f"[green]Remote '{name}' set to {url}.[/green] "
+        f"[green]Remote '{escape(name)}' set to {escape(url)}.[/green] "
         "Run `pytm backup push` to push."
     )
 
@@ -188,7 +194,7 @@ def remote_remove(name):
     if cfg.get("remote_name") == name:
         cfg["remote_name"] = None
     data_handler.save_data(state, settings.state_filepath)
-    console.print(f"[yellow]Remote '{name}' removed.[/yellow]")
+    console.print(f"[yellow]Remote '{escape(name)}' removed.[/yellow]")
 
 
 @backup.command()
@@ -217,4 +223,4 @@ def push(remote_name, branch):
     ok, message = backup_handler.push(repo_root, name=name, branch=branch)
     if not ok:
         raise click.ClickException(message)
-    console.print(f"[green]{message}[/green]")
+    console.print(f"[green]{escape(message)}[/green]")

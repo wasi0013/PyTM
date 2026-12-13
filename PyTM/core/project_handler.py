@@ -40,6 +40,11 @@ def status(data, project_name):
     return data.get(project_name, {}).get("status", "")
 
 
+def is_closed(data, project_name):
+    """Whether the project is finished or aborted"""
+    return status(data, project_name) in (settings.FINISHED, settings.ABORTED)
+
+
 def abort(data, project_name):
     """Abort the project"""
     if data.get(project_name):

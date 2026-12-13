@@ -55,6 +55,22 @@ def _close_open_session(task, end):
             return
 
 
+def _seed_legacy_session(task):
+    """
+    Gives a finished task from before per-session tracking (0.0.17 and
+    earlier) a session holding its recorded duration, dated when it was
+    finished. Must run before the first session is added to such a task:
+    from then on the digests only look at `sessions`, so the earlier time
+    would disappear from them.
+    """
+    sessions = task.setdefault("sessions", [])
+    finished_at = task.get("finished_at")
+    if not sessions and finished_at:
+        sessions.append(
+            {"start": finished_at, "end": finished_at, "delta": task["duration"]}
+        )
+
+
 def create(data, project_name, task_name):
     """Create and/or start/resume the task.
 
@@ -71,9 +87,10 @@ def create(data, project_name, task_name):
         if existing:
             if existing.get("status") == settings.STARTED:
                 return data
+            _seed_legacy_session(existing)
             existing["status"] = settings.STARTED
             existing["since"] = now
-            existing.setdefault("sessions", []).append({"start": now, "end": None})
+            existing["sessions"].append({"start": now, "end": None})
         else:
             tasks[task_name] = {
                 "created_at": now,
@@ -243,15 +260,6 @@ def edit(data, project_name, task_name, duration_hours):
     zero-length "adjustment" session dated now, so a correction shows up
     on the digest for the day it was made.
 
-    A task with no `sessions` yet (pre-migration, digested today via
-    `digest_handler`'s finished_at-bucketed legacy fallback) gets that
-    original attribution seeded as a session first, dated on its
-    `finished_at`. Without this, adding only the delta would flip the
-    task from the legacy fallback (which attributes its *full* duration)
-    to the session-based path (which would then only see the delta),
-    silently dropping its original duration from every digest it used to
-    show up in.
-
     A running task is corrected as of now: the time since it was last
     resumed is folded in first and a new session opened, so that time
     isn't added on top of the corrected total once the task stops.
@@ -271,17 +279,8 @@ def edit(data, project_name, task_name, duration_hours):
                     sessions.append({"start": since, "end": now})
                 task["since"] = now
                 sessions.append({"start": now, "end": None})
-            original_duration = task.get("duration", 0)
-            if not sessions and task.get("finished_at"):
-                finished_at = task["finished_at"]
-                sessions.append(
-                    {
-                        "start": finished_at,
-                        "end": finished_at,
-                        "delta": original_duration,
-                    }
-                )
-            delta = new_duration - original_duration
+            _seed_legacy_session(task)
+            delta = new_duration - task["duration"]
             sessions.append({"start": now, "end": now, "delta": delta})
             task["duration"] = new_duration
     return data

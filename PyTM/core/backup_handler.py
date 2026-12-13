@@ -13,6 +13,16 @@ from PyTM.core import data_handler, hook_handler
 # user never configured a global git identity.
 GIT_IDENTITY = ["-c", "user.name=PyTM", "-c", "user.email=pytm-backup@localhost"]
 
+# The user's global commit signing and hooks are meant for their own work.
+# Here they'd run unattended on every write, where a missing key, a
+# passphrase prompt or a failing hook would silently stop the backup.
+GIT_UNATTENDED = [
+    "-c",
+    "commit.gpgsign=false",
+    "-c",
+    f"core.hooksPath={os.devnull}",
+]
+
 GITIGNORE_CONTENT = "*.lock\n.pytm-tmp-*\n.backup.lock\n"
 
 LOCK_TIMEOUT = 2
@@ -36,7 +46,7 @@ def _backup_lock(repo_root, timeout=LOCK_TIMEOUT):
 def _run_git(args, cwd, timeout=5, with_identity=False):
     cmd = ["git"]
     if with_identity:
-        cmd += GIT_IDENTITY
+        cmd += GIT_IDENTITY + GIT_UNATTENDED
     cmd += args
     try:
         return subprocess.run(
