@@ -121,7 +121,7 @@ History
 * added tests for invoice handler.
 * updated make command to update README coverage percentage while testing.
 
-0.0.19 (unreleased)
+0.0.19 (2026-12-13)
 --------------------
 
 * **`pytm backup`**: opt-in, git-based local backup. `pytm backup
