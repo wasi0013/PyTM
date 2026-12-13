@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 352 128" role="img" aria-label="PyTM"><title>PyTM</title><path d="M30 7H98a11 11 0 0 1 11 11V120L97.750 110L86.500 120L75.250 110L64 120L52.750 110L41.500 120L30.250 110L19 120V18A11 11 0 0 1 30 7Z" fill="#059669" stroke="#059669" stroke-width="3" stroke-linejoin="round"/>
+<g fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"><circle cx="64" cy="41.500" r="23.500"/>
+<path d="M64 29V41.500L72 47"/><path d="M34.500 79L43.500 87L34.500 95"/><path d="M57 95H92.500"/></g><g transform="translate(140 36)" fill="none" stroke="#059669" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+<path d="M0 56V0h17a16.500 16.500 0 0 1 0 33H0"/><path d="M49 18L64.500 56M79 18L58 73"/><path d="M92 0h42M113 0v56"/><path d="M152 56V0l23 35L198 0v56"/></g></svg>

@@ -1,6 +1,7 @@
  .. image:: https://github.com/wasi0013/PyTM/raw/master/ext/images/PyTM-logo.png
     :target: https://github.com/wasi0013/PyTM/
     :alt: PyTM - Logo
+    :width: 300
 
 
 
