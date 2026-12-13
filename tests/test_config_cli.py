@@ -27,13 +27,13 @@ def state():
 def during_prompts(monkeypatch):
     """Runs a callback once, while the first prompt is waiting for input."""
 
-    def install(callback):
+    def install(callback, answers=None):
         pending = [callback]
 
         def ask(message, default=None, **kwargs):
             if pending:
                 pending.pop()()
-            return default
+            return (answers or {}).get(message, default)
 
         monkeypatch.setattr(Prompt, "ask", ask)
         monkeypatch.setattr(Confirm, "ask", ask)
@@ -49,8 +49,8 @@ def test_config_project_keeps_time_tracked_while_prompting(pytm_home, during_pro
         run("task", "edit", "a", "--duration", "4")
         run("task", "finish")
 
-    during_prompts(elsewhere)
-    run("config", "project", "demo", "--client-name", "Acme")
+    during_prompts(elsewhere, {"Client name": "Acme"})
+    run("config", "project", "demo")
     project = data_handler.load_data()["demo"]
     assert project["tasks"]["a"]["status"] == settings.FINISHED
     assert project["tasks"]["a"]["duration"] == pytest.approx(4 * 3600, abs=5)
@@ -70,7 +70,7 @@ def test_config_project_does_not_bring_back_a_removed_project(
 def test_config_project_unknown_project_fails(pytm_home):
     result = run("config", "project", "nope", "--non-interactive", exit_code=1)
     assert "doesn't exist" in result.output
-    assert "updated" not in result.output
+    assert "Saved" not in result.output
 
 
 @pytest.mark.parametrize("section", ["user", "invoice"])

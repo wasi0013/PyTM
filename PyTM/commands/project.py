@@ -1,36 +1,42 @@
-from functools import partial
+import json as json_module
 
 import click
 from rich.markup import escape
 from rich.panel import Panel
+from rich.table import Table
 from rich.tree import Tree
 
 from PyTM import settings
-from PyTM.console import console
-from PyTM.core import task_handler
-from PyTM.core import data_handler
-from PyTM.core import project_handler
-
-
-def get_duration_str(sum_of_durations):
-    m, s = divmod(sum_of_durations, 60)
-    duration = ""
-    if m >= 60:
-        h, m = divmod(m, 60)
-        if h >= 24:
-            d, h = divmod(h, 24)
-            duration = f"{d:d} days {h:d} hours {m:02d} mins {s:02d} secs"
-        else:
-            duration = f"{h:d} hours {m:02d} mins {s:02d} secs"
-    elif m < 1:
-        duration = f"{s:02d} seconds"
-    else:
-        duration = f"{m:02d} mins {s:02d} secs"
-    return duration
-
+from PyTM.commands.common import (
+    Group,
+    active_task,
+    confirm_removal,
+    find_project,
+    load,
+    project_argument,
+    set_active,
+    similar,
+    yes_option,
+)
+from PyTM.console import console, fail, hint, say
+from PyTM.core import data_handler, project_handler, task_handler
+from PyTM.core.durations import format_duration
 
 # Above this, a task was more likely forgotten than worked on.
 LONG_SESSION_SECONDS = 8 * 3600
+
+
+def print_long_session_hint(project_name, task_name, seconds):
+    if seconds < LONG_SESSION_SECONDS:
+        return
+    say(
+        "[yellow]That's a long session. If it was left running by "
+        "mistake, correct it with:[/yellow]"
+    )
+    say(
+        f"  pytm task edit '{escape(task_name)}' --project '{escape(project_name)}' "
+        "--duration HOURS"
+    )
 
 
 def print_paused(data_before, keep=None):
@@ -42,53 +48,108 @@ def print_paused(data_before, keep=None):
     for project_name, task_name, seconds in task_handler.running_tasks(data_before):
         if (project_name, task_name) == keep:
             continue
-        console.print(
-            f"Paused task: [green]{escape(task_name)}[/green] "
-            f"([bold blue]{escape(project_name)}[/bold blue]) "
-            f"after {get_duration_str(int(round(seconds)))}."
+        total = task_handler.total_duration(
+            data_before[project_name]["tasks"][task_name]
         )
-        if seconds >= LONG_SESSION_SECONDS:
-            console.print(
-                "[yellow]That's a long session. If it was left running by "
-                "mistake, correct it with:[/yellow]"
-            )
-            # Unwrapped and on its own line, so it can be copied.
-            console.print(
-                f"  pytm task edit '{escape(task_name)}' --project '{escape(project_name)}' "
-                "--duration HOURS",
-                soft_wrap=True,
-            )
+        say(
+            f"Paused task: [green]{escape(task_name)}[/green] "
+            f"([blue]{escape(project_name)}[/blue]) after {format_duration(seconds)}. "
+            f"Total: {format_duration(total)}."
+        )
+        print_long_session_hint(project_name, task_name, seconds)
 
 
-def print_summary(project_name, project_info):
+def print_opened(data_before, state_before, project_name):
+    """Reports how a project became the active one, if it wasn't already."""
+    name = f"[blue]{escape(project_name)}[/blue]"
+    if project_name not in data_before:
+        say(f"Created project: {name}.")
+        match = similar(project_name, data_before)
+        if match:
+            hint(f"There is also a project named '{escape(match)}'.")
+    elif project_handler.is_closed(data_before, project_name):
+        status = project_handler.status(data_before, project_name)
+        say(f"Reopened project: {name} (it was {status}).")
+    elif state_before.get(settings.CURRENT_PROJECT) != project_name:
+        say(f"Resumed project: {name}.")
+
+
+def project_status(state, project_name, project_info):
+    """
+    The status to show. A project is stored as "running" once it's started,
+    whether or not a task is, so it's called active here; stores from before
+    0.0.20 can have several of those, of which only one really is.
+    """
+    status = project_info.get("status", "")
+    if status != settings.STARTED:
+        return status
+    active = state.get(settings.CURRENT_PROJECT) == project_name
+    return "active" if active else settings.PAUSED
+
+
+def total_seconds(project_info):
+    return sum(
+        int(round(task_handler.total_duration(task)))
+        for task in project_info.get("tasks", {}).values()
+    )
+
+
+def print_summary(state, project_name, project_info):
     """
     Prints a project's tasks with their durations, and its total time.
     """
     tree = Tree(
-        f'[bold blue]{escape(project_name)}[/bold blue] ([i]{project_info.get("status", "")}[/i])'
+        f"[bold blue]{escape(project_name)}[/bold blue] "
+        f"([i]{project_status(state, project_name, project_info)}[/i])"
     )
     tasks = project_info.get("tasks", {})
-    if project_info and not tasks:
-        tree.add("[red]No tasks yet.[/red]")
-    duration = 0
+    if not tasks:
+        tree.add("[i]No tasks yet.[/i]")
     for task, t in tasks.items():
-        task_duration = int(round(task_handler.total_duration(t)))
-        duration += task_duration
+        duration = int(round(task_handler.total_duration(t)))
         tree.add(
-            f"[green]{escape(task)}[/green]: {get_duration_str(task_duration)} ([i]{t['status']}[/i])"
+            f"[green]{escape(task)}[/green]: {format_duration(duration)} ([i]{t['status']}[/i])"
         )
     console.print(Panel.fit(tree))
     # Below the panel rather than in its border, which cuts off long text.
-    console.print(f"[blue bold]Total time[/blue bold]: {get_duration_str(duration)}")
+    console.print(
+        f"[bold]Total time[/bold]: {format_duration(total_seconds(project_info))}"
+    )
 
 
-def _stop_project(state, project_name, stop_project, stop_task):
+def print_projects():
+    data, state = load()
+    if not data:
+        say("No projects yet.")
+        hint("Create one with `pytm project start PROJECT_NAME`.")
+        return
+    table = Table()
+    table.add_column("Project", style="blue")
+    table.add_column("Status")
+    table.add_column("Tasks", justify="right")
+    table.add_column("Total time", justify="right")
+    table.add_column("Created")
+    for name, info in data.items():
+        table.add_row(
+            escape(name),
+            project_status(state, name, info),
+            str(len(info.get("tasks", {}))),
+            format_duration(total_seconds(info)),
+            info["created_at"][:16],
+        )
+    console.print(table)
+
+
+def _stop_project(project_name, verb, stop_project, stop_task):
     """
     Applies `stop_project`/`stop_task` to the project and its active task,
     and pauses anything else still running in it, as one locked write: a
     stopped project must never have a task that keeps accruing time.
     """
-    task_name = state.get(settings.CURRENT_TASK)
+    data, state = load()
+    project_name = find_project(data, state, project_name)
+    is_active = state.get(settings.CURRENT_PROJECT) == project_name
+    task_name = active_task(state, project_name)
 
     def stop(data):
         data = stop_project(data, project_name)
@@ -97,178 +158,183 @@ def _stop_project(state, project_name, stop_project, stop_task):
         return task_handler.pause_all(data, project_name)
 
     data_handler.update(stop)
-    state[settings.CURRENT_PROJECT] = ""
-    state[settings.CURRENT_TASK] = ""
-    data_handler.save_data(state, settings.state_filepath)
+    if is_active:
+        set_active("", "")
+    total = total_seconds(data_handler.load_data()[project_name])
+    say(
+        f"{verb} project: [blue]{escape(project_name)}[/blue]. "
+        f"Total: {format_duration(total)}."
+    )
 
 
-@click.group(invoke_without_command=True)
-@click.pass_context
-def project(ctx):
+@click.group(cls=Group)
+def project():
     """
-    pytm sub-command for managing projects.
+    Start, stop and manage projects.
+
+    Commands that take an optional PROJECT_NAME use the active project when
+    it's left out.
     """
-    # Explicit no-args-is-help handling: Click's own default for this
-    # (exit code 0 vs. a `UsageError` with exit code 2) changed between
-    # 8.1.x and 8.2+, so relying on it makes `pytm project`'s exit code
-    # depend on whatever Click version happens to be installed.
-    if ctx.invoked_subcommand is None:
-        click.echo(ctx.get_help())
+
+
+@project.command(name="list")
+def list_projects():
+    """List all projects with their status and total time."""
+    print_projects()
 
 
 @project.command()
-def abort():
-    """
-    - aborts the current project and task.
-    """
-    state = data_handler.load_data(settings.state_filepath)
-    project_name = state.get(settings.CURRENT_PROJECT)
-    if project_name:
-        _stop_project(state, project_name, project_handler.abort, task_handler.abort)
-        console.print(f"[bold blue]{escape(project_name)}[/bold blue] aborted.")
-    else:
-        console.print("[bold red]No active project.")
-
-
-@project.command()
-def finish():
-    """
-    - marks the current project as finished.
-    """
-    state = data_handler.load_data(settings.state_filepath)
-    project_name = state.get(settings.CURRENT_PROJECT)
-    if project_name:
-        _stop_project(state, project_name, project_handler.finish, task_handler.finish)
-        console.print(f"[bold blue]{escape(project_name)}[/bold blue] finished.")
-    else:
-        console.print("[bold red]No active project.")
-
-
-@project.command()
-def pause():
-    """
-    - pauses the current project, so new tasks can't be started.
-    """
-    state = data_handler.load_data(settings.state_filepath)
-    project_name = state.get(settings.CURRENT_PROJECT)
-    if project_name:
-        _stop_project(state, project_name, project_handler.pause, task_handler.pause)
-        console.print(f"[bold blue]{escape(project_name)}[/bold blue] paused.")
-    else:
-        console.print("[bold red]No active project.")
-
-
-@project.command()
-@click.argument("project_name", required=False)
+@project_argument(required=False)
 def start(project_name):
     """
-    - starts an existing project or creates a new project.
+    Make a project the active one, creating it if needed.
+
+    This doesn't start a timer by itself: follow it with `pytm task start`.
+    Anything running in another project is paused.
     """
-    data = data_handler.load_data()
-
+    data, state = load()
     if project_name is None:
-        num = len(data.keys())
-        while project_name is None or data.get(project_name):
+        num = len(data) + 1
+        while f"UNNAMED_{num}" in data:
             num += 1
-            project_name = f"UNNAMED_{num}"
+        project_name = f"UNNAMED_{num}"
 
-    state = data_handler.load_data(settings.state_filepath)
     # Re-starting the project that's already active keeps its active task.
-    active_task = ""
-    if state.get(settings.CURRENT_PROJECT) == project_name:
-        active_task = state.get(settings.CURRENT_TASK) or ""
-    keep = (project_name, active_task)
+    current_task = active_task(state, project_name)
+    keep = (project_name, current_task)
 
     def start_project(data):
         data = task_handler.pause_running(data, keep=keep)
-        return project_handler.create(data, project_name)
+        return project_handler.start(data, project_name)
 
     data_handler.update(start_project)
-    state[settings.CURRENT_PROJECT] = project_name
-    state[settings.CURRENT_TASK] = active_task
-    data_handler.save_data(state, settings.state_filepath)
+    set_active(project_name, current_task)
     print_paused(data, keep=keep)
-    console.print(f"[bold blue]{escape(project_name)}[/bold blue] started.")
-    if project_name not in data.keys():
-        console.print(
-            f"\n[bold blue i on white]You also might want to run: `pytm config project {escape(project_name)}` to configure project meta data.[/bold blue i on white]"
-        )
+    if project_name in data and state.get(settings.CURRENT_PROJECT) == project_name:
+        say(f"Project [blue]{escape(project_name)}[/blue] is already active.")
+    else:
+        print_opened(data, state, project_name)
+    if not current_task:
+        hint("No task is running yet. Start one with `pytm task start TASK_NAME`.")
 
 
 @project.command()
-@click.argument("project_name")
-def remove(project_name):
-    """
-    - deletes a project and related tasks.
-    """
-    state = data_handler.load_data(settings.state_filepath)
-    data_handler.update(partial(project_handler.remove, project_name=project_name))
-    if state.get(settings.CURRENT_PROJECT) == project_name:
-        state[settings.CURRENT_PROJECT] = ""
-        state[settings.CURRENT_TASK] = ""
-        data_handler.save_data(state, settings.state_filepath)
-    console.print(f"[bold blue]{escape(project_name)}[/bold blue] removed.")
+@project_argument(required=False)
+def pause(project_name):
+    """Pause a project and its running task."""
+    _stop_project(project_name, "Paused", project_handler.pause, task_handler.pause)
 
 
 @project.command()
-@click.argument("project_name")
+@project_argument(required=False)
+def finish(project_name):
+    """Mark a project, and its active task, as finished."""
+    _stop_project(project_name, "Finished", project_handler.finish, task_handler.finish)
+
+
+@project.command()
+@project_argument(required=False)
+def abort(project_name):
+    """
+    Mark a project, and its active task, as aborted.
+
+    Invoices leave out the time of aborted tasks.
+    """
+    _stop_project(project_name, "Aborted", project_handler.abort, task_handler.abort)
+
+
+@project.command()
+@project_argument(required=False)
 def status(project_name):
-    """
-    - of the project (running, paused, finished, etc).
-    """
-    console.print(
-        f"[bold blue]{escape(project_name)}[/bold blue] status: {project_handler.status(data_handler.load_data(), project_name)}"
+    """Show whether a project is active, paused, finished or aborted."""
+    data, state = load()
+    project_name = find_project(data, state, project_name)
+    say(
+        f"[blue]{escape(project_name)}[/blue]: "
+        f"{project_status(state, project_name, data[project_name])}"
     )
 
 
 @project.command()
-@click.argument("project_name")
+@project_argument(required=False)
 def summary(project_name):
-    """
-    - shows total time of the project with task and duration.
-    """
-    print_summary(
-        project_name, project_handler.summary(data_handler.load_data(), project_name)
-    )
+    """Show the time spent on each task of a project."""
+    data, state = load()
+    project_name = find_project(data, state, project_name)
+    print_summary(state, project_name, data[project_name])
 
 
 @project.command()
-@click.argument("project_name")
+@project_argument(required=False)
 def json(project_name):
+    """Print a project's stored data as JSON."""
+    data, state = load()
+    project_name = find_project(data, state, project_name)
+    console.print_json(json_module.dumps(data[project_name]))
+
+
+def _update_links(project_name, new_name=None):
     """
-    - shows project data in json format.
+    Keeps directories linked by `pytm hook link` in step with a renamed or
+    removed project. The hook creates the project a directory is linked to,
+    so a leftover link would bring the old one back. Returns how many
+    directories were linked.
     """
-    console.print_json(
-        data=project_handler.summary(data_handler.load_data(), project_name)
-    )
+    changed = []
+
+    def save(state):
+        links = state.get("hooks", {}).get("links", {})
+        changed.extend(path for path, name in links.items() if name == project_name)
+        for path in changed:
+            if new_name is None:
+                del links[path]
+            else:
+                links[path] = new_name
+        return state
+
+    data_handler.update(save, settings.state_filepath)
+    return len(changed)
 
 
 @project.command()
-@click.argument("project_name")
+@project_argument()
 @click.argument("new_name")
 def rename(project_name, new_name):
-    """
-    - Renames an existing project.
-    """
-    data = data_handler.load_data()
-    state = data_handler.load_data(settings.state_filepath)
-
-    if not data.get(project_name):
-        console.print(
-            f"[bold red] {escape(project_name)} doesn't exists. Make sure the spelling is correct."
-        )
-        return
-    if data.get(new_name):
-        console.print(
-            f"[bold red] {escape(new_name)} already exists. Choose a different project name."
-        )
-        return
+    """Rename a project."""
+    data, state = load()
+    project_name = find_project(data, state, project_name)
+    if new_name in data:
+        fail(f"Project '{new_name}' already exists.", "Choose a different name.")
     data_handler.update(
-        partial(project_handler.rename, project_name=project_name, new_name=new_name)
-    )
-    console.print(
-        f"The project: {escape(project_name)} is renamed to {escape(new_name)}."
+        lambda data: project_handler.rename(data, project_name, new_name)
     )
     if state.get(settings.CURRENT_PROJECT) == project_name:
-        state[settings.CURRENT_PROJECT] = new_name
-        data_handler.save_data(state, settings.state_filepath)
+        set_active(new_name, state.get(settings.CURRENT_TASK) or "")
+    _update_links(project_name, new_name)
+    say(
+        f"Renamed project: [blue]{escape(project_name)}[/blue] "
+        f"to [blue]{escape(new_name)}[/blue]."
+    )
+
+
+@project.command()
+@project_argument()
+@yes_option
+def remove(project_name, yes):
+    """Delete a project with all its tasks and tracked time."""
+    data, state = load()
+    project_name = find_project(data, state, project_name)
+    info = data[project_name]
+    count = len(info.get("tasks", {}))
+    confirm_removal(
+        f"Delete project '{project_name}' with {count} task{'' if count == 1 else 's'} "
+        f"and {format_duration(total_seconds(info))} of tracked time?",
+        yes,
+    )
+    data_handler.update(lambda data: project_handler.remove(data, project_name))
+    if state.get(settings.CURRENT_PROJECT) == project_name:
+        set_active("", "")
+    unlinked = _update_links(project_name)
+    say(f"Removed project: [blue]{escape(project_name)}[/blue].")
+    if unlinked:
+        say(f"Unlinked {unlinked} director{'y' if unlinked == 1 else 'ies'} from it.")

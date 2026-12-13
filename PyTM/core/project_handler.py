@@ -16,6 +16,17 @@ def create(data, project_name):
     return data
 
 
+def start(data, project_name):
+    """
+    Create or resume the project, and pause any other running one: only one
+    project is active at a time.
+    """
+    for other_name, other in data.items():
+        if other_name != project_name and other.get("status") == settings.STARTED:
+            other["status"] = settings.PAUSED
+    return create(data, project_name)
+
+
 def pause(data, project_name):
     """Pause the project"""
     if data.get(project_name):

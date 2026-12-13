@@ -124,6 +124,56 @@ History
 0.0.20 (unreleased)
 -------------------
 
+New:
+
+* `pytm start TASK --project PROJECT`, `pytm stop` and `pytm status`: start a
+  timer, stop it, and see what is running.
+* `pytm project list` shows every project's status, total time and number of
+  tasks. It replaces `pytm show`, which still works.
+* `pytm config show` shows your saved details.
+* `task pause`, `task finish`, `task abort`, `task status` and their `project`
+  versions accept a name, so a paused task or project can be finished without
+  starting it again. `project status`, `summary` and `json` use the active
+  project when you leave the name out.
+* every `task` command accepts `--project`, and `task remove` no longer needs
+  the project name.
+* `task edit --duration` also accepts `1h30m`, `90m` and `1:30`.
+* `-h` works everywhere, and the shell can complete project and task names.
+
+Changed:
+
+* **Scripts:** errors now go to stderr with exit code 1. Most used to exit
+  with 0, and unknown names were often reported as a success ("removed").
+* removing a project or task asks for confirmation in a terminal, unless you
+  pass `--yes`. Scripts aren't asked.
+* `pytm config` commands no longer prompt when you pass an option; they
+  change only what you pass.
+* times look like `3h 48m 00s`, and totals are in hours rather than days.
+* starting a task says whether it's new, resumed, or already running, and
+  points out an existing task with nearly the same name.
+* `pytm --version` prints just `pytm` and the version number.
+* only the active project is shown as active; starting a project used to
+  leave the others marked as running.
+* `invoice auto` shows the invoice in the terminal before creating it, to
+  approve, edit or cancel. It used to ask for 18 details every time; now it only
+  asks for your name, hourly rate and client name, and only if they aren't
+  saved. `--non-interactive` still skips all questions.
+* invoice prompts say whether they're about you or your client, and ask again
+  after an invalid answer instead of stopping.
+* `task switch` is the same as `task start`. It still works, but is no longer
+  listed.
+
+Fixed:
+
+* invoices no longer show "Anonymous Client" and "earth" for a client without
+  details, or an empty project title.
+* a task that was still running kept adding time to an invoice while you
+  answered its questions.
+* `config user` accepted an hourly rate that isn't a number, which only
+  failed when creating an invoice.
+* a directory linked with `pytm hook link` now follows its project when that's
+  renamed, and is unlinked when it's removed. The hook used to bring the old
+  project back.
 * fixed `pytm summary` cutting off projects, tasks and totals that didn't
   fit the terminal, and printing a stray `Layout(...)` box when every
   project had tasks (or none did). Projects are now listed one below the

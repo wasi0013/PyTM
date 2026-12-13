@@ -6,7 +6,8 @@ from rich.markup import escape
 from rich.table import Table
 
 from PyTM import settings
-from PyTM.console import console
+from PyTM.commands.common import Group, project_argument
+from PyTM.console import console, fail, hint, say
 from PyTM.core import data_handler, hook_handler, project_handler, task_handler
 
 BASH_SNIPPET = """\
@@ -53,18 +54,13 @@ fi
 """
 
 
-@click.group(invoke_without_command=True)
-@click.pass_context
-def hook(ctx):
-    """
-    pytm sub-command for ambient tracking (cd / git-branch hooks).
-    """
-    if ctx.invoked_subcommand is None:
-        click.echo(ctx.get_help())
+@click.group(cls=Group)
+def hook():
+    """Track time automatically by directory and git branch."""
 
 
 @hook.command()
-@click.argument("project_name")
+@project_argument()
 @click.option(
     "--path",
     default=None,
@@ -72,14 +68,20 @@ def hook(ctx):
 )
 def link(project_name, path):
     """
-    - links a directory (and its subdirectories) to a project, so the
-      hooks track it automatically. Creates the project if it doesn't
-      exist yet.
+    Link a directory, and everything in it, to a project.
+
+    Creates the project if it doesn't exist yet.
     """
     target = hook_handler.normalize(path or os.getcwd())
     data = data_handler.load_data()
     if project_name not in data:
-        data_handler.update(partial(project_handler.create, project_name=project_name))
+        # Not started: linking a directory doesn't track anything yet.
+        data_handler.update(
+            lambda data: project_handler.pause(
+                project_handler.create(data, project_name), project_name
+            )
+        )
+        say(f"Created project: [blue]{escape(project_name)}[/blue].")
     state = data_handler.load_data(settings.state_filepath)
     links = state.setdefault("hooks", {}).setdefault("links", {})
     links[target] = project_name
@@ -102,9 +104,7 @@ def link(project_name, path):
     help="Directory to unlink. Defaults to the current directory.",
 )
 def unlink(path):
-    """
-    - removes a directory's link.
-    """
+    """Remove a directory's link."""
     target = hook_handler.normalize(path or os.getcwd())
     state = data_handler.load_data(settings.state_filepath)
     links = state.get("hooks", {}).get("links", {})
@@ -113,21 +113,17 @@ def unlink(path):
         data_handler.save_data(state, settings.state_filepath)
         console.print(f"Unlinked [blue]{escape(target)}[/blue].")
     else:
-        console.print(f"[red bold]{escape(target)} isn't linked.")
+        fail(f"{target} isn't linked.", "See the links with `pytm hook list`.")
 
 
 @hook.command(name="list")
 def list_links():
-    """
-    - lists all linked directories.
-    """
+    """List the linked directories."""
     state = data_handler.load_data(settings.state_filepath)
     links = state.get("hooks", {}).get("links", {})
     if not links:
-        console.print(
-            "[i]No directories linked yet. Run `pytm hook link PROJECT` inside a "
-            "project directory.[/i]"
-        )
+        say("No directories linked yet.")
+        hint("Run `pytm hook link PROJECT_NAME` inside a project's directory.")
         return
     table = Table()
     table.add_column("Path", style="blue")
@@ -152,10 +148,10 @@ def list_links():
 )
 def resolve(do_apply, path):
     """
-    - resolves the linked project (and git-branch task) for a directory,
-      and with --apply switches to it. This is what the shell snippet
-      from `pytm hook init` calls on every cd/branch change; it is
-      always silent and always exits 0 so it can never break the shell.
+    Show which project and task a directory would track.
+
+    With --apply, switch to them. That is what the shell hook runs when you
+    change directory or branch, so it stays silent and always exits with 0.
     """
     try:
         cwd = hook_handler.normalize(path or os.getcwd())
@@ -208,7 +204,7 @@ def resolve(do_apply, path):
                 # silently keep accruing time while we're elsewhere.
                 data_handler.update(task_handler.pause_running)
                 data_handler.update(
-                    partial(project_handler.create, project_name=project_name)
+                    partial(project_handler.start, project_name=project_name)
                 )
                 state[settings.CURRENT_PROJECT] = project_name
                 state[settings.CURRENT_TASK] = ""
@@ -239,7 +235,11 @@ def resolve(do_apply, path):
 @click.argument("shell", type=click.Choice(["bash", "zsh"]))
 def init(shell):
     """
-    - prints a shell snippet enabling ambient tracking. Add to your rc
-      file: eval "$(pytm hook init zsh)"  (or bash).
+    Print the shell code that turns automatic tracking on.
+
+    \b
+    Add one of these to your shell's startup file:
+      eval "$(pytm hook init bash)"   # ~/.bashrc
+      eval "$(pytm hook init zsh)"    # ~/.zshrc
     """
     click.echo(ZSH_SNIPPET if shell == "zsh" else BASH_SNIPPET)

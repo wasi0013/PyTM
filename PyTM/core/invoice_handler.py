@@ -1,3 +1,4 @@
+import copy
 import datetime
 import os
 import re
@@ -5,8 +6,8 @@ from decimal import ROUND_HALF_UP, Decimal
 from html import escape
 
 from PyTM import settings
-from PyTM.commands.project import get_duration_str
 from PyTM.core import task_handler
+from PyTM.core.durations import get_duration_str
 
 
 def _round(value):
@@ -51,8 +52,57 @@ def save(html, folder, title, invoice_number):
             attempt += 1
 
 
+def freeze(project):
+    """
+    Returns a copy of the project with its running tasks stopped at this
+    moment, so the invoice that's reviewed is the one that gets created. The
+    stored task keeps running.
+    """
+    project = copy.deepcopy(project)
+    for task in project.get("tasks", {}).values():
+        task["duration"] = task_handler.total_duration(task)
+        if task["status"] == settings.STARTED:
+            task["status"] = settings.PAUSED
+    return project
+
+
+def calculate(project, hourly_rate, discount=0):
+    """
+    Works out every figure on an invoice. Fees are billed from the rounded
+    hours shown on it, and the subtotal from the rounded fees, so a client
+    can check them all.
+    """
+    hourly_rate = Decimal(str(hourly_rate).strip())
+    discount = Decimal(str(discount or 0))
+    seconds, subtotal, rows = 0, Decimal(0), []
+    for name, task in project["tasks"].items():
+        if task["status"] == settings.ABORTED:
+            continue
+        duration = task_handler.total_duration(task)
+        hours = _round(duration / 3600)
+        fee = _round(hours * hourly_rate)
+        seconds += int(round(duration))
+        subtotal += fee
+        rows.append(
+            {
+                "name": name.replace("_", " ").replace("-", " ").title(),
+                "description": str(task.get("description", "-")),
+                "hours": hours,
+                "fee": fee,
+            }
+        )
+    return {
+        "hourly_rate": hourly_rate,
+        "rows": rows,
+        "seconds": seconds,
+        "subtotal": subtotal,
+        "discount": discount,
+        "total": subtotal - discount,
+    }
+
+
 def generate(invoice_number, invoice_texts, user, project, discount=0):
-    hourly_rate = Decimal(str(user["hourly_rate"]).strip())
+    figures = calculate(project, user["hourly_rate"], discount)
     texts, user, meta = (
         _escaped(invoice_texts),
         _escaped(user),
@@ -60,33 +110,6 @@ def generate(invoice_number, invoice_texts, user, project, discount=0):
     )
     title, logo, foot_note = texts["title"], texts["logo"], texts["foot_note"]
     invoice_number = escape(str(invoice_number))
-    duration = 0
-    sub_total = 0
-    rows = []
-
-    # Fees are billed from the rounded hours shown on the invoice, and the
-    # subtotal from the rounded fees, so a client can check every figure.
-    for task, t in project["tasks"].items():
-        if t["status"] == settings.ABORTED:
-            continue
-        seconds = task_handler.total_duration(t)
-        hours = _round(seconds / 3600)
-        fee = _round(hours * hourly_rate)
-        duration += int(round(seconds))
-        sub_total += fee
-        rows.append(
-            {
-                "name": escape(task.replace("_", " ").replace("-", " ").title()),
-                "description": escape(str(t.get("description", "-"))),
-                "hours": hours,
-                "fee": fee,
-            }
-        )
-    if discount == "":
-        discount = 0
-    else:
-        discount = Decimal(str(discount))
-    total = sub_total - discount
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -102,7 +125,7 @@ def generate(invoice_number, invoice_texts, user, project, discount=0):
                 <div class="flex items-center">
                     <img src="{logo}" width=150 alt="{user["name"]}" class="h-12 mr-4" style="height:auto;">
                     <div>
-                        <h1 class="text-2xl font-semibold">{user["name"]}</h1>
+                        {f"""<h1 class="text-2xl font-semibold">{user['name']}</h1>""" if user["name"] else ""}
                         {f"<p>{user['address']}</p>"if user['address'] else ''}
                         {f"<p>{user['email']}</p>"if user['email'] else ''}
                         {f"<p>{user['phone']}</p>"if user['phone'] else ''}
@@ -113,7 +136,7 @@ def generate(invoice_number, invoice_texts, user, project, discount=0):
                     <p class="text-sm">Invoice {invoice_number}</p>
                     <p class="text-sm">Date: {datetime.datetime.now().date()}</p>
                     <h2 class="font-semibold">Bill to</h2>
-                    <p>{meta['client_name']}</p>
+                    {f"<p>{meta['client_name']}</p>" if meta['client_name'] else ''}
                     {f"<p>{meta['client_address']}</p>"if meta['client_address'] else ''}
                     {f"<p>{meta['client_email']}</p>"if meta['client_email'] else ''}
                     {f"<p>{meta['client_phone']}</p>"if meta['client_phone'] else ''}
@@ -123,7 +146,7 @@ def generate(invoice_number, invoice_texts, user, project, discount=0):
             <div class="text-left mb-4">
                 <h1 class="text-2xl font-semibold">Project: {meta['title']}</h1>
                 <p>Date: {datetime.datetime.fromisoformat(project['created_at']).date()}</p>
-                <p>Duration: {get_duration_str(duration)}</p>
+                <p>Duration: {get_duration_str(figures['seconds'])}</p>
             </div>
             <div class="mt-4">
                 <table class="w-full border-collapse border border-gray-300">
@@ -139,12 +162,12 @@ def generate(invoice_number, invoice_texts, user, project, discount=0):
                     <tbody>
 
                         {"\n".join(f'''<tr>
-                            <td class="p-2 border border-gray-300">{row["name"]}</td>
-                            <td class="p-2 border border-gray-300">{row["description"]}</td>
+                            <td class="p-2 border border-gray-300">{escape(row["name"])}</td>
+                            <td class="p-2 border border-gray-300">{escape(row["description"])}</td>
                             <td class="p-2 border border-gray-300">{row["hours"]:,.02f}</td>
-                            <td class="p-2 border border-gray-300">{hourly_rate:,.02f}$</td>
+                            <td class="p-2 border border-gray-300">{figures['hourly_rate']:,.02f}$</td>
                             <td class="p-2 border border-gray-300">{row["fee"]:,.02f}</td>
-                        </tr>''' for row in rows)}
+                        </tr>''' for row in figures['rows'])}
                         
                     </tbody>
                 </table>
@@ -155,15 +178,15 @@ def generate(invoice_number, invoice_texts, user, project, discount=0):
                         <table class="w-full">
                             <tr>
                                 <td class="py-1">Subtotal:</td>
-                                <td class="text-right py-1">{sub_total:,.02f}$</td>
+                                <td class="text-right py-1">{figures['subtotal']:,.02f}$</td>
                             </tr>
                             <tr>
                                 <td class="py-1">Discount:</td>
-                                <td class="text-right py-1">{discount:,.02f}$</td>
+                                <td class="text-right py-1">{figures['discount']:,.02f}$</td>
                             </tr>
                             <tr>
                                 <td class="py-1"><strong>Total:</strong></td>
-                                <td class="text-right py-1">{total:,.02f}$</td>
+                                <td class="text-right py-1">{figures['total']:,.02f}$</td>
                             </tr>
                         </table>
                     </div>

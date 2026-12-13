@@ -5,38 +5,48 @@ Usage
 To install PyTM, see :doc:`installation`.
 
 PyTM tracks time against **tasks**, and every task belongs to a **project**.
-A typical session looks like this::
+A typical day looks like this::
 
-    pytm project start website      # create or resume a project
-    pytm task start design          # start the timer
-    pytm task switch build          # pause "design", start "build"
-    pytm task finish                # stop the timer
-    pytm project summary website    # see the time per task
+    pytm start design --project website    # create both, and start the timer
+    pytm start build                       # pause "design", start "build"
+    pytm status                            # what is being tracked right now?
+    pytm stop                              # stop the timer
+    pytm today                             # what did I do today?
 
-Only one task runs at a time. Starting another task or project pauses whatever
-was running.
+Only one task runs at a time: starting a task pauses whatever was running.
+Starting a task again resumes it.
 
-Add ``--help`` to any command to see its options, for example
-``pytm invoice auto --help``.
+The project you last started is the **active** one. Commands use it, and its
+running task, whenever you leave out a name.
+
+Add ``--help`` or ``-h`` to any command to see its options, for example
+``pytm invoice auto -h``.
 
 
 Projects
 --------
 
-* Start a new project, or resume an existing one. Without a name, PyTM picks
-  one for you::
+Except for ``rename`` and ``remove``, a command without a project name uses the
+active project.
+
+* List all projects with their status and total time::
+
+    pytm project list
+
+* Make a project the active one, creating it if needed. This doesn't start a
+  timer yet. Without a name, PyTM makes a new project and picks its name::
 
     pytm project start PROJECT_NAME
 
-* Pause, finish or abort the active project::
+* Pause a project, or mark it as finished or aborted::
 
     pytm project pause
     pytm project finish
-    pytm project abort
+    pytm project abort PROJECT_NAME
 
 * Check a project's status, or the time spent on each of its tasks::
 
-    pytm project status PROJECT_NAME
+    pytm project status
     pytm project summary PROJECT_NAME
 
 * Print a project's raw data as JSON::
@@ -47,7 +57,8 @@ Projects
 
     pytm project rename PROJECT_NAME NEW_NAME
 
-* Remove a project and all of its tasks::
+* Remove a project with all its tasks and tracked time. It asks first; add
+  ``--yes`` to skip the question::
 
     pytm project remove PROJECT_NAME
 
@@ -55,45 +66,47 @@ Projects
 Tasks
 -----
 
-Apart from ``remove``, which takes a project name, these commands work on the
-active project.
+These commands work on the active project. Add ``--project PROJECT_NAME`` (or
+``-p``) for another one.
 
-* Start a new task, or resume an existing one. Without a name, PyTM picks one
-  for you::
+* Start a new task, or resume an existing one. ``pytm start`` does the same::
 
     pytm task start TASK_NAME
 
-* Pause the active task and start or resume another in one step::
-
-    pytm task switch TASK_NAME
-
-* Pause, finish or abort the active task::
+* Pause a task, or mark it as finished or aborted. Without a name, this is the
+  running task. Invoices leave out aborted tasks::
 
     pytm task pause
     pytm task finish
-    pytm task abort
+    pytm task abort TASK_NAME
 
-* Check the active task's status::
+* Check a task's status and total time::
 
     pytm task status
+    pytm task status TASK_NAME
 
-* Correct a task's total time, in hours. Use this when you forgot to stop the
-  timer, for example. Add ``--project`` for a task outside the active project::
+* Correct a task's total time, for example when you forgot to stop the timer.
+  A plain number is hours::
 
     pytm task edit TASK_NAME --duration 2.5
-    pytm task edit TASK_NAME --duration 2.5 --project PROJECT_NAME
+    pytm task edit TASK_NAME --duration 1h30m
 
 * Rename a task::
 
     pytm task rename TASK_NAME NEW_NAME
 
-* Remove a task::
+* Remove a task and its tracked time. Like removing a project, this asks
+  first::
 
-    pytm task remove PROJECT_NAME TASK_NAME
+    pytm task remove TASK_NAME
 
 
 Reports
 -------
+
+* What is running right now, for how long, and today's total::
+
+    pytm status
 
 * Time logged today or this week, across all projects::
 
@@ -104,10 +117,8 @@ Reports
 
     pytm config user --week-start monday
 
-* List all projects with their status, or show every project's tasks and
-  times::
+* Time spent on every task, by project::
 
-    pytm show
     pytm summary
 
 
@@ -115,15 +126,32 @@ Invoices
 --------
 
 * Save your own details, your invoice texts and logo, and the client's details
-  for a project. Each command prompts for what it needs::
+  for a project. Without options, each command asks for every value::
 
     pytm config user
     pytm config invoice
     pytm config project PROJECT_NAME
 
+  With options, it changes only what you pass::
+
+    pytm config user --hourly-rate 50
+    pytm config project PROJECT_NAME --client-name "Acme"
+
+* See what you've saved::
+
+    pytm config show
+
 * Create an invoice from the time tracked on a project::
 
     pytm invoice auto PROJECT_NAME
+
+  This shows the invoice first, with the hours and fee of every task and the
+  total. Answer ``y`` to create it, ``e`` to change any detail, such as the
+  discount, or ``n`` to cancel. Changes you make here are for this invoice only.
+
+  If your name, hourly rate or the client's name isn't saved yet, you're asked
+  for it once. A task that's still running is billed up to the moment the
+  invoice is shown, and keeps running.
 
   A project marked as not billable is only invoiced with ``--force``.
 
@@ -220,6 +248,29 @@ once you've run ``pytm`` on that machine. Move the folder out of the way
 first::
 
     mv ~/.pytm ~/.pytm.old
+
+
+Tab completion
+--------------
+
+To complete commands, and your own project and task names, with the Tab key,
+add one of these lines to your shell's startup file and open a new terminal::
+
+    eval "$(_PYTM_COMPLETE=bash_source pytm)"   # in ~/.bashrc
+    eval "$(_PYTM_COMPLETE=zsh_source pytm)"    # in ~/.zshrc
+
+For zsh, the line must come after ``compinit``.
+
+
+Using PyTM in scripts
+---------------------
+
+Errors are printed to stderr, and the exit code is then not 0: 1 when PyTM
+can't do what you asked, 2 when the command itself is mistyped. Questions
+about removing something are only asked in a terminal.
+
+``pytm project json`` prints a project's data in a form that's meant for other
+programs. The wording of the other commands can change between versions.
 
 
 Version and help

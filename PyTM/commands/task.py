@@ -1,300 +1,294 @@
-import math
-
 import click
-from functools import partial
 from rich.markup import escape
-from PyTM.core import task_handler
-from PyTM.core import data_handler
+
 from PyTM import settings
-from PyTM.commands.project import print_paused
-from PyTM.console import console
+from PyTM.commands.common import (
+    Group,
+    active_task,
+    complete_removal,
+    confirm_removal,
+    find_project,
+    find_task,
+    load,
+    project_option,
+    set_active,
+    similar,
+    task_argument,
+    yes_option,
+)
+from PyTM.commands.project import print_opened, print_paused
+from PyTM.console import fail, hint, say
+from PyTM.core import data_handler, project_handler, task_handler
+from PyTM.core.durations import format_duration, parse_hours
 
 
-@click.group(invoke_without_command=True)
-@click.pass_context
-def task(ctx):
-    """
-    pytm sub-command for managing tasks.
-    """
-    # Explicit no-args-is-help handling: Click's own default for this
-    # (exit code 0 vs. a `UsageError` with exit code 2) changed between
-    # 8.1.x and 8.2+, so relying on it makes `pytm task`'s exit code
-    # depend on whatever Click version happens to be installed.
-    if ctx.invoked_subcommand is None:
-        click.echo(ctx.get_help())
+def _label(project_name, task_name):
+    return f"[green]{escape(task_name)}[/green] ([blue]{escape(project_name)}[/blue])"
 
 
-@task.command()
-def abort():
+def start_task(task_name, project_name=None):
     """
-    - abort active task.
+    Starts or resumes a task, and says which of the two it was: a typo in
+    the name of an existing task silently creates a new one otherwise. A
+    project given by name is made active, and created if needed.
     """
-    state = data_handler.load_data(settings.state_filepath)
-    project_name = state.get(settings.CURRENT_PROJECT)
-    task_name = state.get(settings.CURRENT_TASK)
-    if project_name:
-        if task_name:
-            data_handler.update(
-                partial(
-                    task_handler.abort, project_name=project_name, task_name=task_name
-                )
-            )
-            state[settings.CURRENT_TASK] = ""
-            data_handler.save_data(state, settings.state_filepath)
-            console.print(f"Aborted Task [green]{escape(task_name)}[/green].")
-        else:
-            console.print("[red bold]No active task.")
+    data, state = load()
+    if project_name is None:
+        project_name = find_project(data, state)
+    tasks = data.get(project_name, {}).get("tasks", {})
+    if task_name is None:
+        num = len(tasks) + 1
+        while f"UNTITLED_{num}" in tasks:
+            num += 1
+        task_name = f"UNTITLED_{num}"
+
+    def start(data):
+        data = project_handler.start(data, project_name)
+        return task_handler.start(data, project_name, task_name)
+
+    data_handler.update(start)
+    set_active(project_name, task_name)
+    print_paused(data, keep=(project_name, task_name))
+    print_opened(data, state, project_name)
+
+    label = _label(project_name, task_name)
+    before = tasks.get(task_name)
+    if before is None:
+        say(f"Started new task: {label}.")
+        match = similar(task_name, tasks)
+        if match:
+            hint(f"There is also a task named '{escape(match)}' in this project.")
+        return
+    total = format_duration(task_handler.total_duration(before))
+    if before["status"] == settings.STARTED:
+        say(f"Task is already running: {label}. Total: {total}.")
+    elif before["status"] == settings.PAUSED:
+        say(f"Resumed task: {label}. Total so far: {total}.")
     else:
-        console.print("[red bold]No active project.")
-
-
-@task.command()
-def finish():
-    """
-    - marks active task as finished.
-    """
-    state = data_handler.load_data(settings.state_filepath)
-    project_name = state.get(settings.CURRENT_PROJECT)
-    task_name = state.get(settings.CURRENT_TASK)
-    if project_name:
-        if task_name:
-            data_handler.update(
-                partial(
-                    task_handler.finish, project_name=project_name, task_name=task_name
-                )
-            )
-            state[settings.CURRENT_TASK] = ""
-            data_handler.save_data(state, settings.state_filepath)
-            console.print(f"Finished task: [green]{escape(task_name)}[/green].")
-        else:
-            console.print("[red bold]No active task.")
-    else:
-        console.print("[red bold]No active project.")
-
-
-@task.command()
-def pause():
-    """
-    - pauses active task.
-    """
-    state = data_handler.load_data(settings.state_filepath)
-    project_name = state.get(settings.CURRENT_PROJECT)
-    task_name = state.get(settings.CURRENT_TASK)
-    if project_name:
-        if task_name:
-            data_handler.update(
-                partial(
-                    task_handler.pause, project_name=project_name, task_name=task_name
-                )
-            )
-            state[settings.CURRENT_TASK] = ""
-            data_handler.save_data(state, settings.state_filepath)
-            console.print(f"Paused task: [green]{escape(task_name)}[/green].")
-        else:
-            console.print("[red bold]No active task.")
-    else:
-        console.print("[red bold]No active project.")
-
-
-@task.command()
-@click.argument("task_name", required=False)
-def start(task_name):
-    """
-    - starts a new/existing task in current project.
-    """
-    data = data_handler.load_data()
-    state = data_handler.load_data(settings.state_filepath)
-    project_name = state.get(settings.CURRENT_PROJECT)
-    if project_name and data.get(project_name):
-        if task_name is None:
-            num = len(data.get(project_name).get("tasks", {}).keys())
-            while task_name is None or data.get(project_name).get("tasks", {}).get(
-                task_name, ""
-            ):
-                num += 1
-                task_name = f"UNTITLED_{num}"
-        data_handler.update(
-            partial(task_handler.start, project_name=project_name, task_name=task_name)
+        say(
+            f"Reopened task: {label} (it was {before['status']}). Total so far: {total}."
         )
-        state[settings.CURRENT_TASK] = task_name
-        data_handler.save_data(state, settings.state_filepath)
-        print_paused(data, keep=(project_name, task_name))
-        console.print(f"Started task: [green]{escape(task_name)}[/green].")
-    else:
-        console.print("[red bold]No active project.")
 
 
-@task.command()
-@click.argument("project_name")
-@click.argument("task_name")
-def remove(project_name, task_name):
-    """
-    - deletes a task from a project.
-    """
-    state = data_handler.load_data(settings.state_filepath)
-    data_handler.update(
-        partial(task_handler.remove, project_name=project_name, task_name=task_name)
+def stop_tasks():
+    """Pauses whatever is running, in any project."""
+    data, state = load()
+    running = task_handler.running_tasks(data)
+    if not running:
+        fail("No task is running.", "Start one with `pytm start TASK_NAME`.")
+    data_handler.update(task_handler.pause_running)
+    set_active(state.get(settings.CURRENT_PROJECT) or "", "")
+    print_paused(data)
+
+
+def _stop_task(project_name, task_name, action, verb, stop, stoppable):
+    """Pauses, finishes or aborts a task, the active one by default."""
+    data, state = load()
+    project_name = find_project(data, state, project_name)
+    task_name = find_task(data, state, project_name, task_name, action)
+    before = data[project_name]["tasks"][task_name]
+    if before["status"] not in stoppable:
+        fail(f"Task '{task_name}' is not running, it's {before['status']}.")
+    session = task_handler.live_seconds(before)
+    data_handler.update(lambda data: stop(data, project_name, task_name))
+    if active_task(state, project_name) == task_name:
+        set_active(project_name, "")
+    after = data_handler.load_data()[project_name]["tasks"][task_name]
+    say(
+        f"{verb} task: {_label(project_name, task_name)}"
+        + (f" after {format_duration(session)}" if session else "")
+        + f". Total: {format_duration(task_handler.total_duration(after))}."
     )
-    if (
-        state.get(settings.CURRENT_PROJECT) == project_name
-        and state.get(settings.CURRENT_TASK) == task_name
-    ):
-        state[settings.CURRENT_TASK] = ""
-        data_handler.save_data(state, settings.state_filepath)
-    console.print(f"Removed task [green]{escape(task_name)}[/green].")
+
+
+@click.group(cls=Group)
+def task():
+    """
+    Start, stop and manage tasks.
+
+    Commands use the active project unless you pass --project. Those that
+    take an optional TASK_NAME use the active task when it's left out.
+    """
 
 
 @task.command()
-def status():
+@task_argument(required=False)
+@project_option("Project to work in. Becomes active, and is created if needed.")
+def start(task_name, project_name):
     """
-    - of the current task (running, stopped, paused, etc).
-    """
-    state = data_handler.load_data(settings.state_filepath)
-    project_name = state.get(settings.CURRENT_PROJECT)
-    task_name = state.get(settings.CURRENT_TASK)
+    Start a timer on a new or existing task.
 
-    if project_name:
-        if task_name:
-            console.print(
-                f"Status of [green]{escape(task_name)}[/green]: {task_handler.status(data_handler.load_data(), project_name=project_name, task_name=task_name)}"
-            )
-        else:
-            console.print("[red bold]No active task.")
-    else:
-        console.print("[red bold]No active project.")
+    Only one task runs at a time: whatever was running is paused.
+    """
+    start_task(task_name, project_name)
+
+
+# The same as `start`, which has also paused the other tasks since 0.0.19.
+@task.command(hidden=True)
+@task_argument()
+@project_option("Project to work in. Becomes active, and is created if needed.")
+def switch(task_name, project_name):
+    """Same as `pytm task start TASK_NAME`."""
+    start_task(task_name, project_name)
 
 
 @task.command()
-@click.argument("task_name")
-def switch(task_name):
-    """
-    - atomically pauses the active task (if any) and starts/resumes task_name.
-    """
-    state = data_handler.load_data(settings.state_filepath)
-    project_name = state.get(settings.CURRENT_PROJECT)
-    if not project_name:
-        console.print("[red bold]No active project.")
-        return
-    data = data_handler.load_data()
-    if not data.get(project_name):
-        console.print(f"[bold red]Project {escape(project_name)} doesn't exist.")
-        state[settings.CURRENT_PROJECT] = ""
-        data_handler.save_data(state, settings.state_filepath)
-        return
-    from_task_name = state.get(settings.CURRENT_TASK)
-    if from_task_name == task_name:
-        console.print(f"[green]{escape(task_name)}[/green] is already the active task.")
-        return
-    data_handler.update(
-        partial(
-            task_handler.switch,
-            project_name=project_name,
-            to_task_name=task_name,
-        )
+@task_argument(required=False)
+@project_option()
+def pause(task_name, project_name):
+    """Pause a task. Start it again to resume."""
+    _stop_task(
+        project_name,
+        task_name,
+        "pause",
+        "Paused",
+        task_handler.pause,
+        (settings.STARTED,),
     )
-    state[settings.CURRENT_TASK] = task_name
-    data_handler.save_data(state, settings.state_filepath)
-    if from_task_name:
-        console.print(
-            f"Switched from [green]{escape(from_task_name)}[/green] to [green]{escape(task_name)}[/green]."
-        )
-    else:
-        console.print(f"Switched to [green]{escape(task_name)}[/green].")
-
-
-def _valid_hours(ctx, param, value):
-    if value is not None and not (math.isfinite(value) and value >= 0):
-        raise click.BadParameter("must be 0 or more hours.")
-    return value
 
 
 @task.command()
-@click.argument("task_name")
+@task_argument(required=False)
+@project_option()
+def finish(task_name, project_name):
+    """Mark a running or paused task as finished."""
+    _stop_task(
+        project_name,
+        task_name,
+        "finish",
+        "Finished",
+        task_handler.finish,
+        (settings.STARTED, settings.PAUSED),
+    )
+
+
+@task.command()
+@task_argument(required=False)
+@project_option()
+def abort(task_name, project_name):
+    """
+    Mark a running or paused task as aborted.
+
+    Invoices leave out the time of aborted tasks.
+    """
+    _stop_task(
+        project_name,
+        task_name,
+        "abort",
+        "Aborted",
+        task_handler.abort,
+        (settings.STARTED, settings.PAUSED),
+    )
+
+
+@task.command()
+@task_argument(required=False)
+@project_option()
+def status(task_name, project_name):
+    """Show a task's status and total time."""
+    data, state = load()
+    project_name = find_project(data, state, project_name)
+    task_name = find_task(data, state, project_name, task_name, "status")
+    info = data[project_name]["tasks"][task_name]
+    say(
+        f"{_label(project_name, task_name)}: {info['status']}. "
+        f"Total: {format_duration(task_handler.total_duration(info))}."
+    )
+
+
+def _parse_duration(ctx, param, value):
+    try:
+        return parse_hours(value)
+    except ValueError:
+        raise click.BadParameter(
+            f"'{value}' must be 0 or more hours, like 2.5, 1h30m, 90m or 1:30."
+        )
+
+
+@task.command()
+@task_argument()
 @click.option(
     "--duration",
     "duration_hours",
-    type=float,
-    default=None,
-    callback=_valid_hours,
-    help="Correct this task's total logged duration, in hours. Recorded as a "
-    "dated adjustment so `today`/`week` digests stay consistent with the "
-    "corrected total instead of drifting from it.",
+    metavar="DURATION",
+    required=True,
+    callback=_parse_duration,
+    help="The task's correct total time. A plain number is hours (2.5); "
+    "1h30m, 90m and 1:30 also work.",
 )
-@click.option(
-    "--project",
-    "project_name",
-    default=None,
-    help="Project the task belongs to. Defaults to the active project.",
-)
+@project_option()
 def edit(task_name, duration_hours, project_name):
     """
-    - manually corrects a task's recorded duration (e.g. after a hook mis-tracked it).
+    Correct the total time of a task.
+
+    Use this after forgetting to stop the timer, for example. The
+    correction counts towards today in `pytm today` and `pytm week`.
     """
-    if duration_hours is None:
-        console.print("[red bold]Nothing to edit. Pass --duration HOURS.")
-        return
-    state = data_handler.load_data(settings.state_filepath)
-    project_name = project_name or state.get(settings.CURRENT_PROJECT)
-    if not project_name:
-        console.print("[red bold]No active project. Pass --project NAME.")
-        return
-    data = data_handler.load_data()
-    if not data.get(project_name):
-        console.print(f"[bold red]Project {escape(project_name)} doesn't exist.")
-        return
-    if task_name not in data.get(project_name).get("tasks", {}):
-        console.print(f"[bold red]{escape(task_name)} doesn't exist.")
-        return
+    data, state = load()
+    project_name = find_project(data, state, project_name)
+    task_name = find_task(data, state, project_name, task_name)
+    before = task_handler.total_duration(data[project_name]["tasks"][task_name])
     data_handler.update(
-        partial(
-            task_handler.edit,
-            project_name=project_name,
-            task_name=task_name,
-            duration_hours=duration_hours,
-        )
+        lambda data: task_handler.edit(data, project_name, task_name, duration_hours)
     )
-    console.print(
-        f"Updated [green]{escape(task_name)}[/green] duration to {duration_hours} hours."
+    say(
+        f"Corrected task: {_label(project_name, task_name)} from "
+        f"{format_duration(before)} to {format_duration(duration_hours * 3600)}."
     )
 
 
 @task.command()
-@click.argument("task_name")
+@task_argument()
 @click.argument("new_name")
-def rename(task_name, new_name):
-    """
-    - Renames a task of the active project.
-    """
-    state = data_handler.load_data(settings.state_filepath)
-    data = data_handler.load_data()
-    project_name = state.get(settings.CURRENT_PROJECT)
-    if project_name:
-        if not data.get(project_name):
-            console.print(f"[red bold]Project {escape(project_name)} doesn't exist.")
-            state[settings.CURRENT_PROJECT] = ""
-            data_handler.save_data(state, settings.state_filepath)
-            return
-        if task_name not in data.get(project_name).get("tasks", []):
-            console.print(f"[bold red] {escape(task_name)} doesn't exists.")
-            return
-        if new_name in data.get(project_name).get("tasks", []):
-            console.print(
-                f"Task {escape(new_name)} already exists. Choose a different name."
-            )
-            return
-        data_handler.update(
-            partial(
-                task_handler.rename,
-                project_name=project_name,
-                task_name=task_name,
-                new_name=new_name,
-            )
+@project_option()
+def rename(task_name, new_name, project_name):
+    """Rename a task."""
+    data, state = load()
+    project_name = find_project(data, state, project_name)
+    task_name = find_task(data, state, project_name, task_name)
+    if new_name in data[project_name]["tasks"]:
+        fail(
+            f"Task '{new_name}' already exists in project '{project_name}'.",
+            "Choose a different name.",
         )
-        if state.get(settings.CURRENT_TASK) == task_name:
-            state[settings.CURRENT_TASK] = new_name
-            data_handler.save_data(state, settings.state_filepath)
-        console.print(
-            f"Renamed task: [green]{escape(task_name)}[/green] to {escape(new_name)}."
+    data_handler.update(
+        lambda data: task_handler.rename(data, project_name, task_name, new_name)
+    )
+    if active_task(state, project_name) == task_name:
+        set_active(project_name, new_name)
+    say(
+        f"Renamed task: [green]{escape(task_name)}[/green] to {_label(project_name, new_name)}."
+    )
+
+
+@task.command()
+@click.argument(
+    "names",
+    nargs=-1,
+    required=True,
+    metavar="[PROJECT_NAME] TASK_NAME",
+    shell_complete=complete_removal,
+)
+@project_option()
+@yes_option
+def remove(names, project_name, yes):
+    """Delete a task and its tracked time."""
+    if len(names) > 2 or (len(names) == 2 and project_name is not None):
+        raise click.UsageError(
+            "Give one task name, and its project either before it or with --project."
         )
-    else:
-        console.print("[red bold]No active project.")
+    if len(names) == 2:
+        project_name = names[0]
+    data, state = load()
+    project_name = find_project(data, state, project_name)
+    task_name = find_task(data, state, project_name, names[-1])
+    info = data[project_name]["tasks"][task_name]
+    confirm_removal(
+        f"Delete task '{task_name}' of project '{project_name}' with "
+        f"{format_duration(task_handler.total_duration(info))} of tracked time?",
+        yes,
+    )
+    data_handler.update(lambda data: task_handler.remove(data, project_name, task_name))
+    if active_task(state, project_name) == task_name:
+        set_active(project_name, "")
+    say(f"Removed task: {_label(project_name, task_name)}.")

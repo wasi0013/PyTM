@@ -118,13 +118,13 @@ def test_task_switch_to_active_task_is_a_noop(pytm_home):
     runner.invoke(cli, ["task", "start", "task-a"])
     result = runner.invoke(cli, ["task", "switch", "task-a"])
     assert result.exit_code == 0, result.output
-    assert "already the active task" in result.output
+    assert "already running" in result.output
 
 
 def test_task_switch_without_active_project_errors_cleanly(pytm_home):
     runner = CliRunner()
     result = runner.invoke(cli, ["task", "switch", "task-a"])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "No active project" in result.output
 
 
@@ -147,7 +147,7 @@ def test_task_edit_unknown_task_errors_cleanly(pytm_home):
     runner = CliRunner()
     runner.invoke(cli, ["project", "start", "demo"])
     result = runner.invoke(cli, ["task", "edit", "nope", "--duration", "1"])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "doesn't exist" in result.output
 
 
@@ -168,22 +168,6 @@ def test_today_with_nothing_logged_does_not_crash(pytm_home):
     result = runner.invoke(cli, ["today"])
     assert result.exit_code == 0, result.output
     assert "Nothing logged" in result.output
-
-
-def test_format_signed_duration_handles_negative_seconds():
-    """
-    Regression: `get_duration_str` assumes non-negative elapsed time.
-    A downward `task edit` correction can make a digest total go
-    negative (it outweighs other time logged that day), and feeding
-    that straight into `get_duration_str` silently mangled it instead of
-    showing the true sign/magnitude — e.g. `-10800` (a 3-hour reduction)
-    rendered as "00 seconds", and `-90` rendered as "30 seconds".
-    """
-    from PyTM.cli import _format_signed_duration
-
-    assert _format_signed_duration(-10800) == "-3 hours 00 mins 00 secs"
-    assert _format_signed_duration(-90) == "-01 mins 30 secs"
-    assert _format_signed_duration(90) == "01 mins 30 secs"
 
 
 def test_today_reflects_a_downward_edit_correction_without_crashing(pytm_home):

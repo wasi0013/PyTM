@@ -187,7 +187,7 @@ def test_resuming_a_legacy_task_keeps_its_earlier_time_in_today(pytm_home):
     data_handler.update(add_legacy)
     run("task", "start", "old")
     run("task", "finish")
-    assert "Total: 2 hours 00 mins" in run("today").output
+    assert "Total: 2h 00m" in run("today").output
 
 
 def test_not_billable_project_is_only_invoiced_with_force(pytm_home):
@@ -204,8 +204,8 @@ def test_running_task_is_counted_in_summaries_and_invoice(pytm_home):
     run("project", "start", "demo")
     run("task", "start", "a")
     rewind("demo", "a", hours=2)
-    assert "2 hours 00 mins" in run("project", "summary", "demo").output
-    assert "2 hours 00 mins" in run("summary").output
+    assert "2h 00m" in run("project", "summary", "demo").output
+    assert "2h 00m" in run("summary").output
     result = invoice("demo", "--title", "Inv", "--hourly-rate", "100")
     assert "still running" in result.output
     assert "200." in (pytm_home / "invoices" / "Inv.html").read_text()

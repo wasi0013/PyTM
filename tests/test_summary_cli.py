@@ -64,13 +64,13 @@ def test_summary_shows_every_task(pytm_home):
     save({"demo": {f"task-{n:03d}": 60 for n in range(100)}})
     output = summary()
     assert [n for n in range(100) if f"task-{n:03d}" not in output] == []
-    assert "1 hours 40 mins 00 secs" in output
+    assert "1h 40m 00s" in output
 
 
 def test_summary_total_is_not_cut_off_by_short_names(pytm_home):
     # The total is longer than any line of the task list.
     save({"p": {str(n): 50 for n in range(100)}})
-    assert "Total time: 1 hours 23 mins 20 secs" in summary()
+    assert "Total time: 1h 23m 20s" in summary()
 
 
 def test_summary_marks_a_project_without_tasks(pytm_home):
@@ -87,4 +87,4 @@ def test_digest_subtotal_is_not_cut_off_by_short_names(pytm_home, command):
         runner.invoke(cli, ["task", "edit", str(n), "--duration", "0.95"])
     result = runner.invoke(cli, [command])
     assert result.exit_code == 0, result.output
-    assert "Subtotal: 3 hours 48 mins 00 secs" in result.output
+    assert "Subtotal: 3h 48m 00s" in result.output

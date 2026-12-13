@@ -8,63 +8,75 @@ import shutil
 import webbrowser
 
 import click
+from rich.markup import escape
+from rich.panel import Panel
 from rich.prompt import Confirm, Prompt
 from rich.table import Table
 from rich.tree import Tree
-from rich.markup import escape
-from rich.panel import Panel
 
 from PyTM import __version__, settings
 from PyTM.commands.backup import backup
+from PyTM.commands.common import (
+    Group,
+    find_project,
+    load,
+    project_argument,
+    project_option,
+    task_argument,
+)
 from PyTM.commands.hook import hook
-from PyTM.commands.project import get_duration_str, print_summary, project
-from PyTM.commands.task import task
-from PyTM.console import console
+from PyTM.commands.project import (
+    print_long_session_hint,
+    print_projects,
+    print_summary,
+    project,
+)
+from PyTM.commands.task import start_task, stop_tasks, task
+from PyTM.console import console, fail, hint, say
 from PyTM.core import data_handler, digest_handler, invoice_handler, task_handler
+from PyTM.core.durations import format_duration
+
+DEFAULT_INVOICE_TITLE = "Invoice"
+DEFAULT_INVOICE_NUMBER = "13"
 
 
-def init_data_store(show_messages=False):
+def init_data_store():
     """
-    - initializes the pytm data store.
+    Creates the data folder and files that don't exist yet.
     """
-    messages = []
-    messages.append("[green on white]Initializing pytm-data.\n")
-    try:
-        os.makedirs(settings.data_folder)
-        messages.append(f"Created data folder: {settings.data_folder}")
-    except Exception as _:
-        messages.append(f"Data folder already exists: {settings.data_folder}")
+    os.makedirs(settings.data_folder, exist_ok=True)
     if not os.path.exists(settings.data_filepath):
         data_handler.init_data(settings.data_filepath)
-        messages.append(f"Created data file: {settings.data_filepath}")
-    else:
-        messages.append(f"Data file already exists: {settings.data_filepath}")
-
     if not os.path.exists(settings.state_filepath):
         data_handler.init_data(
             settings.state_filepath,
             {settings.CURRENT_PROJECT: "", settings.CURRENT_TASK: ""},
         )
-        messages.append(f"Created state file: {settings.state_filepath}")
-    else:
-        messages.append(f"State file already exists: {settings.state_filepath}")
-
-    if show_messages:
-        for message in messages:
-            console.print(message)
 
 
-def prompt_value(value, message, default="", non_interactive=False):
+def prompt_value(value, message, default="", non_interactive=False, check=None):
     """
     Returns `value` when it was already supplied (e.g. via a CLI flag).
     Otherwise, in non-interactive mode it falls back to `default` instead
-    of blocking on stdin; in interactive mode it prompts as before.
+    of blocking on stdin; in interactive mode it prompts.
+
+    `check` raises a `ClickException` for an invalid answer. A prompted one
+    is then asked again, so one typo doesn't throw away all the others.
     """
-    if value is not None:
-        return value
-    if non_interactive:
-        return default
-    return Prompt.ask(message, default=default)
+    prompting = value is None and not non_interactive
+    while True:
+        if prompting:
+            answer = Prompt.ask(message, default=default, show_default=bool(default))
+        else:
+            answer = default if value is None else value
+        try:
+            if check:
+                check(answer)
+            return answer
+        except click.ClickException as error:
+            if not prompting:
+                raise
+            console.print(f"[red]{escape(error.message)}[/red]")
 
 
 def confirm_value(value, message, default=True, non_interactive=False):
@@ -103,6 +115,17 @@ def parse_hourly_rate(value):
     return parse_amount(value, "Hourly rate")
 
 
+def check_default_hourly_rate(value):
+    """A default rate is optional, but must be usable if there is one."""
+    if str(value).strip():
+        parse_amount(value, "Hourly rate")
+
+
+def check_logo(value):
+    if value and not os.path.isfile(os.path.expanduser(value)):
+        raise click.ClickException(f"Logo file '{value}' doesn't exist.")
+
+
 def parse_discount(value):
     return parse_amount(value, "Discount") if str(value).strip() else 0
 
@@ -130,7 +153,7 @@ def save_invoice(html, title, invoice_number, non_interactive):
 
     def advance_number(state):
         texts = state.setdefault("config", {}).setdefault("invoice", {})
-        if texts.get("invoice_number", "13") == invoice_number:
+        if texts.get("invoice_number", DEFAULT_INVOICE_NUMBER) == invoice_number:
             try:
                 texts["invoice_number"] = f"{int(invoice_number) + 1}"
             except ValueError:
@@ -138,92 +161,137 @@ def save_invoice(html, title, invoice_number, non_interactive):
         return state
 
     data_handler.update(advance_number, settings.state_filepath)
-    console.print(f"The invoice is available in {escape(html_file)}")
+    say(f"Saved invoice {escape(str(invoice_number))}: {escape(html_file)}")
     if not non_interactive:
         webbrowser.open(pathlib.Path(html_file).absolute().as_uri(), autoraise=True)
 
 
 def print_version(ctx, param, value):
-    """
-    shows version and exits the CLI
-    :param ctx:
-    :param param:
-    :param value:
-    :return: None
-    """
-    if not value:
+    if not value or ctx.resilient_parsing:
         return
-    console.print("\n[bold green]✨ PyTM ✨")
-    console.print(f"version {__version__}")
-    console.print("docs: https://pytm.rtfd.org")
+    click.echo(f"pytm {__version__}")
     ctx.exit()
 
 
-@click.group()
+class MainGroup(Group):
+    sections = {
+        "Track time": ["start", "stop", "status"],
+        "Reports": ["today", "week", "summary"],
+        "Projects and tasks": ["project", "task"],
+        "Billing": ["invoice", "config"],
+        "Extras": ["hook", "backup"],
+    }
+
+
+@click.group(
+    cls=MainGroup,
+    context_settings={"help_option_names": ["-h", "--help"]},
+    epilog="Run `pytm COMMAND --help` for more about a command. "
+    "Documentation: https://pytm.readthedocs.io",
+)
 @click.option(
     "--version",
     "-v",
+    is_flag=True,
+    callback=print_version,
+    expose_value=False,
+    is_eager=True,
+    help="Show the version and exit.",
+)
+@click.option(
     "--v",
     is_flag=True,
     callback=print_version,
     expose_value=False,
     is_eager=True,
-    help="Shows version",
+    hidden=True,
 )
 def cli():
     """
-    docs: https://pytm.rtfd.org\n
-    Config:\n
-       default user data (optional): `pytm config user`\n
-       default invoice texts & logo (optional): `pytm config invoice`
+    Track time on your projects and turn it into invoices.
+
+    \b
+    To get started:
+      pytm start design --project website
+      pytm status
+      pytm stop
     """
     init_data_store()
 
 
 @click.command(hidden=True)
 def init():
-    """
-    - initializes & prints data files & folder.
-    """
-    console.print("[green on white]\nDone.")
-    console.print(f"PyTM Data is stored in: {escape(settings.data_folder)}")
-    console.print(f"Data file: {escape(settings.data_filepath)}")
-    console.print(f"State file: {escape(settings.state_filepath)}")
-    console.print(
-        "\n[bold blue i on white]You also might want to run: `pytm config user` to configure default user data.[/bold blue i on white]"
-    )
+    """Show where PyTM keeps its data."""
+    say(f"PyTM keeps its data in: {escape(settings.data_folder)}")
+    say(f"Data file: {escape(settings.data_filepath)}")
+    say(f"State file: {escape(settings.state_filepath)}")
+    hint("Save your own details for invoices with `pytm config user`.")
 
 
 @click.command()
-def show():
+@task_argument()
+@project_option("Project to work in. Becomes active, and is created if needed.")
+def start(task_name, project_name):
     """
-    - shows list of projects and status
+    Start a timer on a new or existing task.
+
+    Uses the active project unless you pass --project. Only one task runs at
+    a time: whatever was running is paused.
     """
-    data = data_handler.load_data()
-    state = data_handler.load_data(settings.state_filepath)
-    table = Table()
-    table.add_column("Project Name", style="blue bold")
-    table.add_column("Created at")
-    table.add_column("Status")
-    for key, value in data.items():
-        table.add_row(
-            escape(key),
-            f'{datetime.datetime.fromisoformat(value["created_at"]).strftime("%Y, %B, %d, %H:%M:%S %p")}',
-            value["status"],
+    start_task(task_name, project_name)
+
+
+@click.command()
+def stop():
+    """
+    Stop the timer.
+
+    The task is paused, and `pytm start` resumes it. Use `pytm task finish`
+    when it's done.
+    """
+    stop_tasks()
+
+
+@click.command()
+def status():
+    """Show what is being tracked right now."""
+    data, state = load()
+    running = task_handler.running_tasks(data)
+    for project_name, task_name, seconds in running:
+        total = task_handler.total_duration(data[project_name]["tasks"][task_name])
+        say(
+            f"Running: [green]{escape(task_name)}[/green] ([blue]{escape(project_name)}[/blue])"
         )
-    message = ""
-    if state.get(settings.CURRENT_PROJECT):
-        message += f"Active Project: [bold blue]{escape(state[settings.CURRENT_PROJECT])}[/bold blue]\n"
-    if state.get(settings.CURRENT_TASK):
-        message += f"Active Task: [bold green]{escape(state[settings.CURRENT_TASK])}"
-    if message:
-        console.print(message)
-    console.print(table)
+        say(f"This session: {format_duration(seconds)}")
+        say(f"Task total: {format_duration(total)}")
+        print_long_session_hint(project_name, task_name, seconds)
+    if not running:
+        say("No task is running.")
+        active_project = state.get(settings.CURRENT_PROJECT)
+        if active_project in data:
+            say(f"Active project: [blue]{escape(active_project)}[/blue]")
+    breakdown = digest_handler.collect(data, *digest_handler.day_window())
+    today_seconds = sum(
+        info["seconds"] for tasks in breakdown.values() for info in tasks.values()
+    )
+    say(f"Today: {format_duration(today_seconds)}")
+    if not running:
+        hint("Start a timer with `pytm start TASK_NAME`.")
+
+
+@click.command(hidden=True)
+def show():
+    """Same as `pytm project list`."""
+    print_projects()
 
 
 def _saved_config(section):
     state = data_handler.load_data(settings.state_filepath)
     return state.get("config", {}).get(section, {})
+
+
+def _any_given(*options):
+    return any(option is not None for option in options)
 
 
 def _changed(before, answers):
@@ -246,18 +314,53 @@ def _save_config(section, before, answers):
     data_handler.update(save, settings.state_filepath)
 
 
-@click.group(invoke_without_command=True)
-@click.pass_context
-def config(ctx):
+@click.group(cls=Group)
+def config():
     """
-    - pytm sub-commands for configuration.
+    Save your details, invoice texts and client details.
+
+    Without options, these commands ask for each value. With options, they
+    change only what you pass.
     """
-    # Explicit no-args-is-help handling: Click's own default for this
-    # (exit code 0 vs. a `UsageError` with exit code 2) changed between
-    # 8.1.x and 8.2+, so relying on it makes `pytm config`'s exit code
-    # depend on whatever Click version happens to be installed.
-    if ctx.invoked_subcommand is None:
-        click.echo(ctx.get_help())
+
+
+@config.command(name="show")
+def show_config():
+    """Show your saved details and invoice texts."""
+    defaults = {
+        "week_start": settings.DEFAULT_WEEK_START,
+        "title": DEFAULT_INVOICE_TITLE,
+        "invoice_number": DEFAULT_INVOICE_NUMBER,
+    }
+    for section, labels in (
+        (
+            "user",
+            {
+                "name": "Name",
+                "email": "Email",
+                "phone": "Phone",
+                "address": "Address",
+                "website": "Website",
+                "hourly_rate": "Hourly rate in USD",
+                "week_start": "First day of the week",
+            },
+        ),
+        (
+            "invoice",
+            {
+                "title": "Title",
+                "logo": "Logo",
+                "foot_note": "Foot note",
+                "invoice_number": "Next invoice number",
+            },
+        ),
+    ):
+        saved = _saved_config(section)
+        console.print(f"[bold]{section.capitalize()}[/bold]")
+        for key, label in labels.items():
+            value = str(saved.get(key) or defaults.get(key, ""))
+            say(f"  {label}: {escape(value) if value else '[dim]not set[/dim]'}")
+    hint("Change these with `pytm config user` and `pytm config invoice`.")
 
 
 @config.command()
@@ -274,20 +377,21 @@ def config(ctx):
     "week_start",
     default=None,
     type=click.Choice(list(settings.WEEKDAYS), case_sensitive=False),
-    help="Day `pytm week` treats as the start of the week.",
+    help="The day `pytm week` starts on. Default: saturday.",
 )
 @click.option(
     "--non-interactive",
     is_flag=True,
     default=False,
-    help="Never prompt; use the flags above (or the existing/blank value) for anything not passed.",
+    help="Never prompt; keep the saved value of anything not passed.",
 )
 def user(
     name, email, phone, address, website, hourly_rate, week_start, non_interactive
 ):
-    """
-    - config default user.
-    """
+    """Save your own details, shown on invoices."""
+    non_interactive = non_interactive or _any_given(
+        name, email, phone, address, website, hourly_rate, week_start
+    )
     current_user = _saved_config("user")
     answers = {}
     answers["name"] = prompt_value(
@@ -310,6 +414,7 @@ def user(
         "Hourly rate in USD",
         current_user.get("hourly_rate", ""),
         non_interactive,
+        check=check_default_hourly_rate,
     )
     default_week_start = current_user.get("week_start", settings.DEFAULT_WEEK_START)
     if week_start is not None:
@@ -318,23 +423,23 @@ def user(
         answers["week_start"] = default_week_start
     else:
         answers["week_start"] = Prompt.ask(
-            "Week start day",
+            "First day of the week",
             choices=list(settings.WEEKDAYS),
             default=default_week_start,
         )
     _save_config("user", current_user, answers)
-    console.print("\n[green]Default user info updated.")
+    say("Saved your details.")
 
 
 @config.command("invoice")
 @click.option("--title", default=None, help="Invoice title.")
-@click.option("--logo", default=None, help="Absolute path of a logo in .png format.")
+@click.option("--logo", default=None, help="Path of your logo, a .png file.")
 @click.option("--foot-note", "foot_note", default=None, help="Invoice foot note.")
 @click.option(
     "--invoice-number",
     "invoice_number",
     default=None,
-    help="Default invoice number to start from.",
+    help="Number of the next invoice.",
 )
 @click.option(
     "--non-interactive",
@@ -343,56 +448,61 @@ def user(
     help="Never prompt; use the flags above (or the existing/default value) for anything not passed.",
 )
 def config_invoice(title, logo, foot_note, invoice_number, non_interactive):
-    """
-    - configure invoice texts and logo.
-    """
+    """Save the title, logo, foot note and number of your invoices."""
+    non_interactive = non_interactive or _any_given(
+        title, logo, foot_note, invoice_number
+    )
     saved = _saved_config("invoice")
     answers = {}
     answers["title"] = prompt_value(
-        title, "Invoice Title", saved.get("title", "Invoice"), non_interactive
-    )
-    answers["logo"] = prompt_value(
-        logo,
-        "Absolute path of a logo in .png format",
-        saved.get("logo", ""),
+        title,
+        "Invoice title",
+        saved.get("title", DEFAULT_INVOICE_TITLE),
         non_interactive,
     )
-    if answers["logo"]:
+    saved_logo = saved.get("logo", "")
+    answers["logo"] = prompt_value(
+        logo,
+        "Path of your logo, a .png file",
+        saved_logo,
+        non_interactive,
+        # A saved logo that has gone missing shouldn't block other changes.
+        check=lambda value: value == saved_logo or check_logo(value),
+    )
+    if answers["logo"] and answers["logo"] != saved_logo:
+        stored_logo = os.path.join(settings.data_folder, "invoice-logo.png")
         try:
-            shutil.copy2(
-                answers["logo"], os.path.join(settings.data_folder, "invoice-logo.png")
-            )
-            answers["logo"] = os.path.join(settings.data_folder, "invoice-logo.png")
+            shutil.copy2(os.path.expanduser(answers["logo"]), stored_logo)
         except shutil.SameFileError:
-            pass  # keeping the logo that's already saved
-        except Exception as _:
-            console.print("[bold red] Error occured while saving the logo.")
-            console.print_exception()
+            pass  # the logo that's already saved, given by its path
+        except OSError as error:
+            fail(f"Couldn't copy the logo: {error}")
+        answers["logo"] = stored_logo
 
     answers["foot_note"] = prompt_value(
         foot_note,
-        "Foot Note?",
+        "Foot note",
         saved.get("foot_note", "Thank you for your business."),
         non_interactive,
     )
     answers["invoice_number"] = prompt_value(
         invoice_number,
-        "Default invoice number to start from? (integer)",
-        saved.get("invoice_number", "13"),
+        "Next invoice number",
+        saved.get("invoice_number", DEFAULT_INVOICE_NUMBER),
         non_interactive,
     )
     _save_config("invoice", saved, answers)
-    console.print("\n[green]invoice texts are updated.")
+    say("Saved your invoice settings.")
 
 
 @config.command(name="project")
-@click.argument("project_name")
-@click.option("--title", default=None, help="Project title.")
+@project_argument()
+@click.option("--title", default=None, help="Title to show on invoices.")
 @click.option(
     "--billable/--not-billable",
     "billable",
     default=None,
-    help="Whether the project is billable.",
+    help="Whether the project can be invoiced.",
 )
 @click.option("--client-name", "client_name", default=None, help="Client name.")
 @click.option("--client-email", "client_email", default=None, help="Client email.")
@@ -420,38 +530,43 @@ def config_project(
     client_website,
     non_interactive,
 ):
-    """
-    - config project meta data.
-    """
-    project = data_handler.load_data().get(project_name)
-    if not project:
-        raise click.ClickException(f"Project {project_name} doesn't exist.")
-    meta = project.get("meta", {})
+    """Save a project's title, client details and billable status."""
+    data, state = load()
+    meta = data[find_project(data, state, project_name)].get("meta", {})
+    non_interactive = non_interactive or _any_given(
+        title,
+        billable,
+        client_name,
+        client_email,
+        client_phone,
+        client_address,
+        client_website,
+    )
     answers = {}
     answers["title"] = prompt_value(
-        title, "Project Title", meta.get("title", ""), non_interactive
+        title, "Project title", meta.get("title", ""), non_interactive
     )
     answers["billable"] = confirm_value(
         billable, "Billable?", meta.get("billable", True), non_interactive
     )
     answers["client_name"] = prompt_value(
-        client_name, "Client Name", meta.get("client_name", ""), non_interactive
+        client_name, "Client name", meta.get("client_name", ""), non_interactive
     )
     answers["client_email"] = prompt_value(
-        client_email, "Client Email", meta.get("client_email", ""), non_interactive
+        client_email, "Client email", meta.get("client_email", ""), non_interactive
     )
     answers["client_phone"] = prompt_value(
-        client_phone, "Client Phone", meta.get("client_phone", ""), non_interactive
+        client_phone, "Client phone", meta.get("client_phone", ""), non_interactive
     )
     answers["client_address"] = prompt_value(
         client_address,
-        "Client Address",
+        "Client address",
         meta.get("client_address", ""),
         non_interactive,
     )
     answers["client_website"] = prompt_value(
         client_website,
-        "Client Website",
+        "Client website",
         meta.get("client_website", ""),
         non_interactive,
     )
@@ -459,327 +574,370 @@ def config_project(
     def save_meta(data):
         # Removed or renamed while the prompts were open.
         if project_name not in data:
-            raise click.ClickException(f"Project {project_name} no longer exists.")
+            fail(f"Project '{project_name}' no longer exists.")
         data[project_name].setdefault("meta", {}).update(_changed(meta, answers))
         return data
 
     data_handler.update(save_meta)
-    console.print("\n[green]Project Meta data updated.")
+    say(f"Saved the details of project: [blue]{escape(project_name)}[/blue].")
 
 
-@click.group(invoke_without_command=True)
-@click.pass_context
-def invoice(ctx):
+@click.group(cls=Group)
+def invoice():
     """
-    - pytm sub-commands for invoice.
+    Create invoices, from tracked time or by hand.
+
+    They are saved as HTML files in ~/.pytm/invoices.
     """
-    # Explicit no-args-is-help handling: Click's own default for this
-    # (exit code 0 vs. a `UsageError` with exit code 2) changed between
-    # 8.1.x and 8.2+, so relying on it makes `pytm invoice`'s exit code
-    # depend on whatever Click version happens to be installed.
-    if ctx.invoked_subcommand is None:
-        click.echo(ctx.get_help())
+
+
+# Everything on an invoice except its tasks: option, label in prompts, help
+# text, and what makes an answer valid.
+INVOICE_FIELDS = {
+    "invoice_number": (
+        "Invoice number",
+        "Invoice number. Default: the next one.",
+        None,
+    ),
+    "title": ("Invoice title", "Invoice title.", None),
+    "foot_note": ("Foot note", "Text at the bottom of the invoice.", None),
+    "logo": ("Logo path", "Path of the logo.", None),
+    "project_title": ("Project title", "Project title to show.", None),
+    "project_date": (
+        "Project date (YYYY-MM-DD)",
+        "Project date (YYYY-MM-DD).",
+        parse_project_date,
+    ),
+    "user_name": ("Your name", "Your name.", None),
+    "user_email": ("Your email", "Your email.", None),
+    "user_phone": ("Your phone", "Your phone number.", None),
+    "user_address": ("Your address", "Your address.", None),
+    "user_website": ("Your website", "Your website.", None),
+    "hourly_rate": (
+        "Your hourly rate in USD",
+        "Your hourly rate in USD.",
+        parse_hourly_rate,
+    ),
+    "client_name": ("Client name", "Client name.", None),
+    "client_address": ("Client address", "Client address.", None),
+    "client_phone": ("Client phone", "Client phone.", None),
+    "client_email": ("Client email", "Client email.", None),
+    "client_website": ("Client website", "Client website.", None),
+    "discount": (
+        "Discount in USD",
+        "Amount in USD to take off the total.",
+        parse_discount,
+    ),
+}
+
+
+def invoice_options(command):
+    """The options `invoice auto` and `invoice manual` have in common."""
+    command = click.option(
+        "--non-interactive",
+        is_flag=True,
+        default=False,
+        help="Never prompt; use the saved or default value of anything not passed.",
+    )(command)
+    for field, (_, text, _) in reversed(INVOICE_FIELDS.items()):
+        name = "--" + field.replace("_", "-")
+        command = click.option(name, default=None, help=text)(command)
+    return command
+
+
+def _invoice_defaults(project, default_title):
+    """The value of every invoice field, from the saved settings."""
+    saved = data_handler.load_data(settings.state_filepath).get("config", {})
+    texts, user = saved.get("invoice", {}), saved.get("user", {})
+    meta = project.get("meta", {})
+    details = {
+        "invoice_number": texts.get("invoice_number", DEFAULT_INVOICE_NUMBER),
+        "title": texts.get("title") or DEFAULT_INVOICE_TITLE,
+        "foot_note": texts.get("foot_note", ""),
+        "logo": texts.get("logo", ""),
+        "project_title": meta.get("title") or default_title,
+        "project_date": project["created_at"][:10],
+        "hourly_rate": user.get("hourly_rate", ""),
+        "discount": "",
+    }
+    for key in ("name", "email", "phone", "address", "website"):
+        details[f"user_{key}"] = user.get(key, "")
+        details[f"client_{key}"] = meta.get(f"client_{key}", "")
+    return details
+
+
+def _ask_field(details, field, value=None, non_interactive=False):
+    label, _, check = INVOICE_FIELDS[field]
+    details[field] = prompt_value(value, label, details[field], non_interactive, check)
+
+
+def _create_invoice(details, project, non_interactive):
+    def part(prefix):
+        return {
+            key.removeprefix(prefix): value
+            for key, value in details.items()
+            if key.startswith(prefix)
+        }
+
+    project["created_at"] = details["project_date"]
+    project["meta"] = {
+        "title": details["project_title"],
+        **{f"client_{key}": value for key, value in part("client_").items()},
+    }
+    html = invoice_handler.generate(
+        details["invoice_number"],
+        {key: details[key] for key in ("title", "foot_note", "logo")},
+        {**part("user_"), "hourly_rate": details["hourly_rate"]},
+        project,
+        parse_discount(details["discount"]),
+    )
+    save_invoice(html, details["title"], details["invoice_number"], non_interactive)
+
+
+def _warn_about_missing_names(details):
+    missing = [
+        label
+        for label, field in (
+            ("your name", "user_name"),
+            ("a client name", "client_name"),
+        )
+        if not str(details[field]).strip()
+    ]
+    if missing:
+        say(f"[yellow]This invoice doesn't have {' or '.join(missing)}.[/yellow]")
+        hint(
+            "Save them for next time with `pytm config user` and "
+            "`pytm config project PROJECT_NAME`."
+        )
+
+
+def _print_invoice(details, project):
+    """Shows what the invoice will say, with the figures it will have."""
+
+    def party(prefix):
+        name = str(details[f"{prefix}_name"]).strip()
+        rest = [
+            escape(str(details[f"{prefix}_{key}"]))
+            for key in ("address", "email", "phone", "website")
+            if details[f"{prefix}_{key}"]
+        ]
+        return ", ".join([escape(name) if name else "[yellow]no name[/yellow]"] + rest)
+
+    figures = invoice_handler.calculate(
+        project, details["hourly_rate"], parse_discount(details["discount"])
+    )
+    console.print(f"\n[bold]Invoice {escape(str(details['invoice_number']))}[/bold]")
+    console.print(f"From:    {party('user')}", highlight=False)
+    console.print(f"Bill to: {party('client')}", highlight=False)
+    console.print(
+        f"Project: {escape(details['project_title'])} ({details['project_date']})",
+        highlight=False,
+    )
+    table = Table(show_footer=True)
+    table.add_column("Task", footer="Subtotal\nDiscount\nTotal")
+    table.add_column(
+        "Hours",
+        justify="right",
+        footer=f"{sum(r['hours'] for r in figures['rows']):,.2f}",
+    )
+    table.add_column(
+        f"Fee at {figures['hourly_rate']:,.2f} USD/h",
+        justify="right",
+        footer=f"{figures['subtotal']:,.2f}\n{figures['discount']:,.2f}\n"
+        f"{figures['total']:,.2f}",
+    )
+    for row in figures["rows"]:
+        style = None if row["hours"] else "yellow"
+        table.add_row(
+            escape(row["name"]),
+            f"{row['hours']:,.2f}",
+            f"{row['fee']:,.2f}",
+            style=style,
+        )
+    console.print(table)
+    if details["foot_note"]:
+        console.print(f"Foot note: {escape(details['foot_note'])}", highlight=False)
+
+    aborted = [
+        name
+        for name, task in project["tasks"].items()
+        if task["status"] == settings.ABORTED
+    ]
+    if aborted:
+        console.print(f"Left out, because aborted: {escape(', '.join(aborted))}")
+    if not figures["subtotal"]:
+        say("[yellow]There is nothing to bill on this invoice.[/yellow]")
+    elif not all(row["hours"] for row in figures["rows"]):
+        say("[yellow]Some tasks have no billable time.[/yellow]")
+    if figures["total"] < 0:
+        say("[yellow]The discount is more than the subtotal.[/yellow]")
+
+
+def _edit_invoice(details):
+    """Lets the user change details one at a time, until they're done."""
+    fields = list(INVOICE_FIELDS)
+    numbers = [str(number) for number in range(1, len(fields) + 1)]
+
+    def check_number(value):
+        if value and value not in numbers:
+            raise click.ClickException(f"Type a number from 1 to {len(fields)}.")
+
+    console.print()
+    for number, field in enumerate(fields, start=1):
+        value = escape(str(details[field])) or "[dim]not set[/dim]"
+        console.print(
+            f"{number:>3}. {INVOICE_FIELDS[field][0]}: {value}", highlight=False
+        )
+    hint(
+        "Changes are for this invoice only. To correct hours, cancel and use "
+        "`pytm task edit`."
+    )
+    while True:
+        choice = prompt_value(
+            None, "Number to change, or Enter to go back", check=check_number
+        )
+        if not choice:
+            return
+        field = fields[int(choice) - 1]
+        label, _, check = INVOICE_FIELDS[field]
+        if details[field] and field != "hourly_rate":
+            hint("Enter keeps the current value, - clears it.")
+
+        def check_change(value, check=check, field=field):
+            if check and value != "-":
+                check(value)
+            elif value == "-" and field in ("hourly_rate", "project_date"):
+                raise click.ClickException("This can't be empty.")
+
+        answer = prompt_value(None, label, details[field], check=check_change)
+        details[field] = "" if answer == "-" else answer
+
+
+def _review_invoice(details, project):
+    """Shows the invoice until it's approved. Stops the command if it isn't."""
+
+    def check_answer(value):
+        if value.lower() not in ("y", "yes", "e", "edit", "n", "no"):
+            raise click.ClickException("Type y, e or n.")
+
+    while True:
+        _print_invoice(details, project)
+        answer = prompt_value(
+            None, "\nCreate this invoice? (y)es, (e)dit, (n)o", "y", check=check_answer
+        ).lower()
+        if answer.startswith("y"):
+            return
+        if answer.startswith("n"):
+            say("No invoice was created.")
+            raise click.exceptions.Exit(1)
+        _edit_invoice(details)
+
+
+def _remember(project_name, details, fields):
+    """
+    Saves what had to be asked because it wasn't known yet, so it's only
+    asked once.
+    """
+    user = {
+        field.removeprefix("user_"): details[field]
+        for field in fields
+        if field != "client_name" and str(details[field]).strip()
+    }
+    client_name = details["client_name"] if "client_name" in fields else ""
+    if user:
+        _save_config("user", {}, user)
+    if client_name.strip():
+
+        def save_client(data):
+            if project_name in data:
+                data[project_name].setdefault("meta", {})["client_name"] = client_name
+            return data
+
+        data_handler.update(save_client)
+    saved = [
+        INVOICE_FIELDS[field][0].replace("Your", "your").replace("Client", "client")
+        for field in fields
+        if str(details[field]).strip()
+    ]
+    if saved:
+        say(f"Saved for your next invoices: {', '.join(saved)}.")
+
+
+def _is_missing(details, field):
+    check = INVOICE_FIELDS[field][2]
+    try:
+        if check:
+            check(details[field])
+    except click.ClickException:
+        details[field] = ""  # an unusable rate, saved by an older version
+    return not str(details[field]).strip()
 
 
 @invoice.command()
-@click.argument("project_name")
+@project_argument()
 @click.option(
     "--force",
     is_flag=True,
     default=False,
-    help="Generate the invoice even if the project is marked as not billable.",
+    help="Create the invoice even if the project is marked as not billable.",
 )
-@click.option("--invoice-number", "invoice_number", default=None)
-@click.option("--title", default=None, help="Invoice title.")
-@click.option("--foot-note", "foot_note", default=None)
-@click.option("--logo", default=None)
-@click.option("--project-title", "project_title", default=None)
-@click.option(
-    "--project-date", "project_date", default=None, help="Project date (YYYY-MM-DD)."
-)
-@click.option("--user-name", "user_name", default=None)
-@click.option("--user-email", "user_email", default=None)
-@click.option("--user-phone", "user_phone", default=None)
-@click.option("--user-address", "user_address", default=None)
-@click.option("--user-website", "user_website", default=None)
-@click.option("--hourly-rate", "hourly_rate", default=None)
-@click.option("--client-name", "client_name", default=None)
-@click.option("--client-address", "client_address", default=None)
-@click.option("--client-phone", "client_phone", default=None)
-@click.option("--client-email", "client_email", default=None)
-@click.option("--client-website", "client_website", default=None)
-@click.option("--discount", default=None)
-@click.option(
-    "--non-interactive",
-    is_flag=True,
-    default=False,
-    help="Never prompt; use the flags above (or the existing/default value) for anything not passed.",
-)
-def auto(
-    project_name,
-    force,
-    invoice_number,
-    title,
-    foot_note,
-    logo,
-    project_title,
-    project_date,
-    user_name,
-    user_email,
-    user_phone,
-    user_address,
-    user_website,
-    hourly_rate,
-    client_name,
-    client_address,
-    client_phone,
-    client_email,
-    client_website,
-    discount,
-    non_interactive,
-):
+@invoice_options
+def auto(project_name, force, non_interactive, **options):
     """
-    - generates invoice for existing projects.
-    """
-    data = data_handler.load_data()
-    if not data.get(project_name):
-        console.print(f"[bold red] {escape(project_name)} doesn't exist.")
-        return
-    if not force and not data[project_name].get("meta", {}).get("billable", True):
-        raise click.ClickException(
-            f"{project_name} is marked as not billable. Pass --force to invoice it "
-            f"anyway, or run `pytm config project {project_name} --billable`."
-        )
-    state = data_handler.load_data(settings.state_filepath)
-    config = state.get("config", {})
-    user = config.get("user", {})
-    invoice_texts = config.get("invoice", {})
-    invoice_number = prompt_value(
-        invoice_number,
-        "Invoice Number",
-        invoice_texts.get("invoice_number", "13"),
-        non_interactive,
-    )
-    invoice_texts["title"] = prompt_value(
-        title, "Invoice Title", invoice_texts.get("title", ""), non_interactive
-    )
-    invoice_texts["foot_note"] = prompt_value(
-        foot_note, "Foot note", invoice_texts.get("foot_note", ""), non_interactive
-    )
-    invoice_texts["logo"] = prompt_value(
-        logo, "Logo Absolute path", invoice_texts.get("logo", ""), non_interactive
-    )
+    Create an invoice from the time tracked on a project.
 
-    project, user = data[project_name], config.get("user", {})
+    Shows the invoice first, so you can check it and change any detail. Only
+    asks for your name, hourly rate and client if they aren't saved yet.
+    """
+    data, state = load()
+    project = data[find_project(data, state, project_name)]
+    if not force and not project.get("meta", {}).get("billable", True):
+        fail(
+            f"Project '{project_name}' is marked as not billable.",
+            "Pass --force to invoice it anyway, or run "
+            f"`pytm config project {project_name} --billable`.",
+        )
     for running_project, task_name, _ in task_handler.running_tasks(data):
         if running_project == project_name:
-            console.print(
-                f"[yellow]{escape(task_name)} is still running; "
+            say(
+                f"[yellow]Task '{escape(task_name)}' is still running; "
                 "it's billed up to this moment.[/yellow]"
             )
-
-    if not project.get("meta"):
-        project["meta"] = {}
-    project["meta"]["title"] = prompt_value(
-        project_title, "Project Name", project["meta"].get("title", ""), non_interactive
-    )
-    project["created_at"] = prompt_value(
-        project_date,
-        "Project Date (YYYY-MM-DD)",
-        f'{project.get("created_at", datetime.datetime.now())}',
-        non_interactive,
-    )
-    parse_project_date(project["created_at"])
-    user["name"] = prompt_value(
-        user_name, "Your Name", user.get("name", ""), non_interactive
-    )
-    user["email"] = prompt_value(
-        user_email, "Email", user.get("email", ""), non_interactive
-    )
-    user["phone"] = prompt_value(
-        user_phone, "Phone", user.get("phone", ""), non_interactive
-    )
-    user["address"] = prompt_value(
-        user_address, "Address", user.get("address", ""), non_interactive
-    )
-    user["website"] = prompt_value(
-        user_website, "Website", user.get("website", ""), non_interactive
-    )
-    user["hourly_rate"] = prompt_value(
-        hourly_rate,
-        "Hourly rate in USD",
-        user.get("hourly_rate", ""),
-        non_interactive,
-    )
-    parse_hourly_rate(user["hourly_rate"])
-    project["meta"]["client_name"] = prompt_value(
-        client_name,
-        "Bill To Name",
-        project["meta"].get("client_name", "Anonymous Client"),
-        non_interactive,
-    )
-    project["meta"]["client_address"] = prompt_value(
-        client_address,
-        "Address(street, state, zip, country)",
-        project["meta"].get("client_address", "earth"),
-        non_interactive,
-    )
-    project["meta"]["client_phone"] = prompt_value(
-        client_phone,
-        "Phone",
-        project["meta"].get("client_phone", ""),
-        non_interactive,
-    )
-    project["meta"]["client_email"] = prompt_value(
-        client_email,
-        "Email",
-        project["meta"].get("client_email", ""),
-        non_interactive,
-    )
-    project["meta"]["client_website"] = prompt_value(
-        client_website,
-        "Website",
-        project["meta"].get("client_website", ""),
-        non_interactive,
-    )
-    discount = parse_discount(prompt_value(discount, "Discount?", "", non_interactive))
-    html = invoice_handler.generate(
-        invoice_number, invoice_texts, user, project, discount
-    )
-    save_invoice(html, invoice_texts["title"], invoice_number, non_interactive)
+    project = invoice_handler.freeze(project)
+    details = _invoice_defaults(project, project_name)
+    asked = []
+    if not non_interactive:
+        asked = [
+            field
+            for field in ("user_name", "hourly_rate", "client_name")
+            if options[field] is None and _is_missing(details, field)
+        ]
+    for field in INVOICE_FIELDS:
+        _ask_field(details, field, options[field], non_interactive=field not in asked)
+    if not non_interactive:
+        _review_invoice(details, project)
+    _create_invoice(details, project, non_interactive)
+    _remember(project_name, details, asked)
+    if non_interactive:
+        _warn_about_missing_names(details)
 
 
 @invoice.command()
-@click.option("--invoice-number", "invoice_number", default=None)
-@click.option("--title", default=None, help="Invoice title.")
-@click.option("--foot-note", "foot_note", default=None)
-@click.option("--logo", default=None)
-@click.option("--project-title", "project_title", default=None)
-@click.option(
-    "--project-date", "project_date", default=None, help="Project date (YYYY-MM-DD)."
-)
-@click.option("--user-name", "user_name", default=None)
-@click.option("--user-email", "user_email", default=None)
-@click.option("--user-phone", "user_phone", default=None)
-@click.option("--user-address", "user_address", default=None)
-@click.option("--user-website", "user_website", default=None)
-@click.option("--hourly-rate", "hourly_rate", default=None)
-@click.option("--client-name", "client_name", default=None)
-@click.option("--client-address", "client_address", default=None)
-@click.option("--client-phone", "client_phone", default=None)
-@click.option("--client-email", "client_email", default=None)
-@click.option("--client-website", "client_website", default=None)
-@click.option("--discount", default=None)
 @click.option(
     "--task",
     "tasks",
     multiple=True,
     help='Add a billable task as "NAME:HOURS[:DESCRIPTION]". Repeatable. '
-    "In --non-interactive mode this is the only way to add tasks.",
+    "With --non-interactive this is the only way to add tasks.",
 )
-@click.option(
-    "--non-interactive",
-    is_flag=True,
-    default=False,
-    help="Never prompt; use the flags above and --task entries only.",
-)
-def manual(
-    invoice_number,
-    title,
-    foot_note,
-    logo,
-    project_title,
-    project_date,
-    user_name,
-    user_email,
-    user_phone,
-    user_address,
-    user_website,
-    hourly_rate,
-    client_name,
-    client_address,
-    client_phone,
-    client_email,
-    client_website,
-    discount,
-    tasks,
-    non_interactive,
-):
-    """
-    - generates invoice Solely based on prompts and config data.
-    """
-    state = data_handler.load_data(settings.state_filepath)
-    config = state.get("config", {})
-    user = config.get("user", {})
-    invoice_texts = config.get("invoice", {})
-    invoice_number = prompt_value(
-        invoice_number,
-        "Invoice Number",
-        invoice_texts.get("invoice_number", "13"),
-        non_interactive,
-    )
-    invoice_texts["title"] = prompt_value(
-        title, "Invoice Title", invoice_texts.get("title", ""), non_interactive
-    )
-    invoice_texts["foot_note"] = prompt_value(
-        foot_note, "Foot note", invoice_texts.get("foot_note", ""), non_interactive
-    )
-    invoice_texts["logo"] = prompt_value(
-        logo, "Logo Absolute path", invoice_texts.get("logo", ""), non_interactive
-    )
-
-    project, user = {}, config.get("user", {})
-    project["meta"] = {}
-    project["meta"]["title"] = prompt_value(
-        project_title, "Project Name", "", non_interactive
-    )
-    project["created_at"] = prompt_value(
-        project_date,
-        "Project Date (YYYY-MM-DD)",
-        f"{datetime.datetime.now()}",
-        non_interactive,
-    )
-    parse_project_date(project["created_at"])
-    user["name"] = prompt_value(
-        user_name, "Your Name", user.get("name", ""), non_interactive
-    )
-    user["email"] = prompt_value(
-        user_email, "Email", user.get("email", ""), non_interactive
-    )
-    user["phone"] = prompt_value(
-        user_phone, "Phone", user.get("phone", ""), non_interactive
-    )
-    user["address"] = prompt_value(
-        user_address, "Address", user.get("address", ""), non_interactive
-    )
-    user["website"] = prompt_value(
-        user_website, "Website", user.get("website", ""), non_interactive
-    )
-    user["hourly_rate"] = prompt_value(
-        hourly_rate,
-        "Hourly rate in USD",
-        user.get("hourly_rate", ""),
-        non_interactive,
-    )
-    parse_hourly_rate(user["hourly_rate"])
-    project["meta"]["client_name"] = prompt_value(
-        client_name, "Bill To Name", "Anonymous Client", non_interactive
-    )
-    project["meta"]["client_address"] = prompt_value(
-        client_address,
-        "Address(street, state, zip, country)",
-        "Earth",
-        non_interactive,
-    )
-    project["meta"]["client_phone"] = prompt_value(
-        client_phone, "Phone", "", non_interactive
-    )
-    project["meta"]["client_email"] = prompt_value(
-        client_email, "Email", "", non_interactive
-    )
-    project["meta"]["client_website"] = prompt_value(
-        client_website, "Website", "", non_interactive
-    )
+@invoice_options
+def manual(tasks, non_interactive, **options):
+    """Create an invoice by entering the tasks and hours yourself."""
+    project = {"created_at": f"{datetime.datetime.now()}"}
+    details = _invoice_defaults(project, "")
+    for field in INVOICE_FIELDS:
+        if field != "discount":
+            _ask_field(details, field, options[field], non_interactive)
 
     tasks_dict = dict()
     for i, entry in enumerate(tasks, start=1):
@@ -799,38 +957,37 @@ def manual(
     if not non_interactive:
         number = 1
         while Confirm.ask("Add a task?", default=True):
-            task = dict()
-            task_name = Prompt.ask("Task name?", default=f"Task {number}")
+            task_name = Prompt.ask("Task name", default=f"Task {number}")
             if task_name.startswith("Task"):
                 number += 1
-            task["description"] = Prompt.ask("Task description?", default="-")
-            task["duration"] = Prompt.ask(
-                "How many hours of work? (float)", default=0.0
+            description = Prompt.ask("Task description", default="-")
+            hours = prompt_value(
+                None,
+                "Hours worked, like 2.5",
+                "0",
+                check=lambda value: parse_amount(value, "Hours"),
             )
-            task["duration"] = parse_amount(task["duration"], "Hours") * 3600
-            task["status"] = settings.FINISHED
-            tasks_dict[task_name] = task
+            tasks_dict[task_name] = {
+                "description": description,
+                "duration": parse_amount(hours, "Hours") * 3600,
+                "status": settings.FINISHED,
+            }
     project["tasks"] = tasks_dict
-    discount = parse_discount(prompt_value(discount, "Discount?", "", non_interactive))
-    html = invoice_handler.generate(
-        invoice_number, invoice_texts, user, project, discount
-    )
-    save_invoice(html, invoice_texts["title"], invoice_number, non_interactive)
+    _ask_field(details, "discount", options["discount"], non_interactive)
+    _create_invoice(details, project, non_interactive)
+    _warn_about_missing_names(details)
 
 
 @click.command()
 def summary():
-    """
-    - shows summary of all projects.
-    """
-    data = data_handler.load_data()
+    """Show the time spent on every task, by project."""
+    data, state = load()
     if not data:
-        console.print(
-            "[i]No projects yet. Run `pytm project start` to create one.[/i]"
-        )
+        say("No projects yet.")
+        hint("Create one with `pytm project start PROJECT_NAME`.")
         return
     for project_name, project_info in data.items():
-        print_summary(project_name, project_info)
+        print_summary(state, project_name, project_info)
 
 
 def _configured_week_start():
@@ -842,22 +999,6 @@ def _configured_week_start():
     )
 
 
-def _format_signed_duration(seconds):
-    """
-    `get_duration_str` assumes non-negative elapsed time, true for every
-    other caller (a task's total time worked can't be negative). Digest
-    entries can go negative, though: a `task edit` correction can
-    outweigh the other time logged that day. Feeding a negative number
-    straight into `get_duration_str` silently mangles it instead of
-    raising (e.g. `divmod(-10800, 60)` renders as "00 seconds"), so
-    negative values are formatted as a sign plus the magnitude instead.
-    """
-    seconds = int(round(seconds))
-    if seconds < 0:
-        return f"-{get_duration_str(-seconds)}"
-    return get_duration_str(seconds)
-
-
 def _print_digest(title, window_start, window_end):
     breakdown = digest_handler.collect(
         data_handler.load_data(), window_start, window_end
@@ -867,7 +1008,7 @@ def _print_digest(title, window_start, window_end):
         f"({window_start:%Y-%m-%d %H:%M} through now)"
     )
     if not breakdown:
-        console.print("[i]Nothing logged in this window.[/i]")
+        say("Nothing logged.")
         return
 
     total = 0
@@ -882,27 +1023,25 @@ def _print_digest(title, window_start, window_end):
             suffix = " [i](legacy, approximate)[/i]" if info["legacy"] else ""
             tree.add(
                 f"[green]{escape(task_name)}[/green]: "
-                f"{_format_signed_duration(info['seconds'])}{suffix}"
+                f"{format_duration(info['seconds'])}{suffix}"
             )
         console.print(Panel.fit(tree))
         # Below the panel rather than in its border, which cuts off long text.
         console.print(
-            f"[blue bold]Subtotal[/blue bold]: {_format_signed_duration(project_total)}"
+            f"[blue bold]Subtotal[/blue bold]: {format_duration(project_total)}"
         )
-    console.print(f"[bold blue]Total[/bold blue]: {_format_signed_duration(total)}")
+    console.print(f"[bold blue]Total[/bold blue]: {format_duration(total)}")
     if has_legacy:
         console.print(
-            "[i]Entries marked (legacy, approximate) predate per-session "
-            "tracking; they're bucketed on their finish date rather than "
-            "time-weighted within the window.[/i]"
+            "[i]Entries marked (legacy, approximate) were tracked before PyTM "
+            "recorded each session. Their whole time counts on the day they "
+            "were finished.[/i]"
         )
 
 
 @click.command()
 def today():
-    """
-    - shows time logged today, across all projects.
-    """
+    """Show the time logged today, across all projects."""
     start, end = digest_handler.day_window()
     _print_digest("Today", start, end)
 
@@ -910,13 +1049,19 @@ def today():
 @click.command()
 def week():
     """
-    - shows time logged this week, across all projects.
+    Show the time logged this week, across all projects.
+
+    Weeks start on Saturday; change that with
+    `pytm config user --week-start monday`.
     """
     start, end = digest_handler.week_window(_configured_week_start())
     _print_digest("This week", start, end)
 
 
 cli.add_command(init)
+cli.add_command(start)
+cli.add_command(stop)
+cli.add_command(status)
 cli.add_command(project)
 cli.add_command(task)
 cli.add_command(hook)

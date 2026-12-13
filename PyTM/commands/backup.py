@@ -4,7 +4,8 @@ import click
 from rich.markup import escape
 
 from PyTM import settings
-from PyTM.console import console
+from PyTM.commands.common import Group
+from PyTM.console import console, fail
 from PyTM.core import backup_handler, data_handler
 
 
@@ -16,24 +17,21 @@ def _backup_config(state):
     return state.setdefault("config", {}).setdefault("backup", {})
 
 
-@click.group(invoke_without_command=True)
-@click.pass_context
-def backup(ctx):
+@click.group(cls=Group)
+def backup():
     """
-    - pytm sub-commands for git-based local backup of your data.
+    Keep the history of your data in a local git repository.
+
+    Nothing leaves this machine unless you run `pytm backup push`.
     """
-    # Explicit no-args-is-help handling: see `config`/`invoice`/`hook`
-    # groups for why this isn't left to Click's own default.
-    if ctx.invoked_subcommand is None:
-        click.echo(ctx.get_help())
 
 
 @backup.command()
 def enable():
     """
-    - turns on git auto-backup: ~/.pytm becomes its own git repo and
-      every write is committed automatically. Commit-only by default —
-      no remote is configured; add one with `pytm backup remote set`.
+    Turn automatic backups on.
+
+    ~/.pytm becomes a git repository, and every change is committed to it.
     """
     if not backup_handler.is_git_available():
         raise click.ClickException(
@@ -57,10 +55,7 @@ def enable():
 
 @backup.command()
 def disable():
-    """
-    - turns off auto-commit. Existing history and any configured remote
-      are left untouched.
-    """
+    """Turn automatic backups off. The history and remote are kept."""
     repo_root = _repo_root()
     # Flush anything pending while backup is still enabled, so turning it
     # off doesn't leave the most recent write uncommitted.
@@ -77,8 +72,9 @@ def disable():
 @backup.command()
 def commit():
     """
-    - manually flushes any uncommitted changes to the backup repo. Works
-      whether or not auto-backup is currently enabled.
+    Commit any pending changes now.
+
+    Works whether or not automatic backups are on.
     """
     repo_root = _repo_root()
     if not backup_handler.is_repo(repo_root):
@@ -92,10 +88,7 @@ def commit():
 
 @backup.command()
 def status():
-    """
-    - shows backup status: enabled/disabled, repo state, remote, last
-      commit.
-    """
+    """Show whether backups are on, the last commit and the remote."""
     repo_root = _repo_root()
     state = data_handler.load_data(settings.state_filepath)
     cfg = state.get("config", {}).get("backup", {})
@@ -145,14 +138,9 @@ def status():
         )
 
 
-@backup.group(name="remote", invoke_without_command=True)
-@click.pass_context
-def remote(ctx):
-    """
-    - pytm sub-commands for configuring a backup remote.
-    """
-    if ctx.invoked_subcommand is None:
-        click.echo(ctx.get_help())
+@backup.group(name="remote", cls=Group)
+def remote():
+    """Choose where `pytm backup push` sends the backup."""
 
 
 @remote.command("set")
@@ -160,8 +148,9 @@ def remote(ctx):
 @click.option("--name", default=None, help="Remote name (default: origin).")
 def remote_set(url, name):
     """
-    - adds (or updates) the git remote backup pushes to. Does not push;
-      run `pytm backup push` explicitly.
+    Set the git remote to push to.
+
+    This doesn't push anything; run `pytm backup push` for that.
     """
     name = name or settings.DEFAULT_BACKUP_REMOTE
     repo_root = _repo_root()
@@ -183,11 +172,11 @@ def remote_set(url, name):
 @remote.command("remove")
 @click.option("--name", default=None, help="Remote name (default: origin).")
 def remote_remove(name):
-    """
-    - removes a configured git remote.
-    """
+    """Remove the git remote. The backup there isn't deleted."""
     name = name or settings.DEFAULT_BACKUP_REMOTE
     repo_root = _repo_root()
+    if not backup_handler.get_remote_url(repo_root, name):
+        fail(f"Remote '{name}' doesn't exist.")
     backup_handler.remove_remote(repo_root, name)
     state = data_handler.load_data(settings.state_filepath)
     cfg = _backup_config(state)
@@ -209,8 +198,9 @@ def remote_remove(name):
 )
 def push(remote_name, branch):
     """
-    - pushes the backup repo to its configured remote. Manual only:
-      auto-backup commits locally but never pushes on its own.
+    Push the backup to its remote.
+
+    PyTM never pushes by itself, so run this to update the remote copy.
     """
     repo_root = _repo_root()
     if not backup_handler.is_repo(repo_root):

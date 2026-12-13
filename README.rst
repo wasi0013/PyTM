@@ -88,36 +88,43 @@ Check the version by typing the following in your terminal.::
 Basic commands
 ---------------
 
-To see the available commands type::
+Start a timer, see what's running, and stop it::
 
-    pytm --help
+    pytm start design --project website
+    pytm status
+    pytm stop
+
+This creates the project and the task if they don't exist yet. Starting another
+task pauses the one that was running, and starting a task again resumes it.
+
+To see all the commands, type ``pytm``. Add ``-h`` to any of them for its
+options. The `usage guide <https://pytm.readthedocs.io/usage.html>`_ covers
+everything in more detail.
 
 
 Commands related to projects
 ============================
-* Start a new project with a default name: :code:`pytm project start`
-* Start a new project with the given name or, start an existing project: :code:`pytm project start PROJECT_NAME`
-* Rename a project: :code:`pytm project rename OLD_PROJECT_NAME NEW_NAME`
-* Remove a project: :code:`pytm project remove PROJECT_NAME`
-* Check the status of a project: :code:`pytm project status PROJECT_NAME`
-* Check the list of tasks and duration of a project: :code:`pytm project summary PROJECT_NAME`
-* Finish active project: :code:`pytm project finish`
-* Pause active project: :code:`pytm project pause`
-* Abort active project: :code:`pytm project abort`
+The last project you started is the active one. Commands use it when you leave
+out the name.
 
-Commands related to Task
-========================
-* Start a new task with a default name in the current active project: :code:`pytm task start`
-* Start a new task with the given name or existing task in the current active project: :code:`pytm task start TASK_NAME`
-  (only one task runs at a time: whatever was running is paused)
-* Rename a task of the active project: :code:`pytm task rename OLD_TASK_NAME NEW_NAME`
-* Remove a task: :code:`pytm task remove PROJECT_NAME TASK_NAME`
-* current task's status: :code:`pytm task status`
-* Finish active task: :code:`pytm task finish`
-* Pause active task: :code:`pytm task pause`
-* Abort active task: :code:`pytm task abort`
-* Atomically pause the active task and start/resume another: :code:`pytm task switch TASK_NAME`
-* Correct a task's recorded duration by hand: :code:`pytm task edit TASK_NAME --duration HOURS`
+* List all projects: :code:`pytm project list`
+* Make a project the active one, creating it if needed: :code:`pytm project start PROJECT_NAME`
+* Pause, finish or abort a project: :code:`pytm project pause`, :code:`pytm project finish`, :code:`pytm project abort`
+* Check the status of a project: :code:`pytm project status`
+* See the time spent on each task of a project: :code:`pytm project summary`
+* Rename a project: :code:`pytm project rename PROJECT_NAME NEW_NAME`
+* Remove a project: :code:`pytm project remove PROJECT_NAME`
+
+Commands related to tasks
+=========================
+These use the active project; add :code:`--project PROJECT_NAME` for another one.
+
+* Start or resume a task: :code:`pytm start TASK_NAME`
+* Pause, finish or abort a task: :code:`pytm task pause`, :code:`pytm task finish`, :code:`pytm task abort`
+* Check a task's status and total time: :code:`pytm task status`
+* Correct a task's total time by hand: :code:`pytm task edit TASK_NAME --duration 1h30m`
+* Rename a task: :code:`pytm task rename TASK_NAME NEW_NAME`
+* Remove a task: :code:`pytm task remove TASK_NAME`
 
 Time digests
 ============
@@ -202,12 +209,14 @@ Configure project, user and invoice info::
     pytm config project PROJECT_NAME
     pytm config user
     pytm config invoice
+    pytm config show
 
 Generate Invoice::
     
     pytm invoice auto PROJECT_NAME
     pytm invoice manual
 
+``invoice auto`` shows the invoice first, so you can check and change it.
 Invoices are saved in ``~/.pytm/invoices`` and never overwrite an earlier one.
 A project marked as not billable is only invoiced with ``--force``.
 

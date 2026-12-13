@@ -48,7 +48,7 @@ def test_hook_unlink(pytm_home, tmp_path):
 def test_hook_unlink_unknown_path_errors_cleanly(pytm_home, tmp_path):
     runner = CliRunner()
     result = runner.invoke(cli, ["hook", "unlink", "--path", str(tmp_path)])
-    assert result.exit_code == 0, result.output
+    assert result.exit_code == 1, result.output
     assert "isn't linked" in result.output
 
 
