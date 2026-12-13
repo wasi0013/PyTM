@@ -121,7 +121,7 @@ History
 * added tests for invoice handler.
 * updated make command to update README coverage percentage while testing.
 
-0.0.20 (unreleased)
+0.0.20 (2026-12-13)
 -------------------
 
 * **Billing fix: time is only invoiced once.** `invoice auto` used to bill all
