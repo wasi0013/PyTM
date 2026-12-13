@@ -16,7 +16,7 @@ Then install PyTM as a standalone command-line tool::
 
 Or try it without installing anything::
 
-    uvx python-pytm --help
+    uvx --from python-pytm pytm --help
 
 Checkout the version by typing the following in your terminal/command prompt::
 

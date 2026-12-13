@@ -10,7 +10,6 @@ help:
 	@echo "docs - generate Sphinx HTML documentation, including API docs"
 	@echo "release - package and upload a release"
 	@echo "sdist - package"
-	@echo "upgrade-all - upgrades all python packages to the latest version"
 
 clean: clean-build clean-pyc
 
@@ -58,9 +57,3 @@ release: clean
 sdist: clean
 	python setup.py sdist
 	ls -l dist
-
-upgrade-all:
-	sed -i 's/==/>=/g' requirements.txt    
-	python -m pip install -r requirements.txt --upgrade
-	python -m pip freeze > requirements.txt
-  

@@ -28,7 +28,7 @@
 .. |DocsStats| image:: https://readthedocs.org/projects/pytm/badge/?version=latest
    :target: https://pytm.readthedocs.io/
    :alt: Documentation Status
-.. |coverage| image:: https://img.shields.io/badge/coverage-84%25-blue
+.. |coverage| image:: https://img.shields.io/badge/coverage-91%25-blue
    :target: https://pytm.readthedocs.io/
    :alt: Documentation Status
 
@@ -78,7 +78,7 @@ you too, so there's nothing else to install first.
 
   Prefer not to install anything permanently? Try it in one shot instead::
 
-    uvx python-pytm --help
+    uvx --from python-pytm pytm --help
 
 Check the version by typing the following in your terminal.::
 
@@ -109,8 +109,9 @@ Commands related to Task
 ========================
 * Start a new task with a default name in the current active project: :code:`pytm task start`
 * Start a new task with the given name or existing task in the current active project: :code:`pytm task start TASK_NAME`
+  (only one task runs at a time: whatever was running is paused)
 * Rename a task of the active project: :code:`pytm task rename OLD_TASK_NAME NEW_NAME`
-* Remove a task: :code:`pytm task remove TASK_NAME`
+* Remove a task: :code:`pytm task remove PROJECT_NAME TASK_NAME`
 * current task's status: :code:`pytm task status`
 * Finish active task: :code:`pytm task finish`
 * Pause active task: :code:`pytm task pause`
@@ -204,6 +205,8 @@ Generate Invoice::
     
     pytm invoice auto PROJECT_NAME
     pytm invoice manual
+
+Invoices are saved in ``~/.pytm/invoices`` and never overwrite an earlier one.
 
 Check version::
 

@@ -49,7 +49,7 @@ Commands related to Task
 
 * Remove a task::
 
-    pytm task remove TASK_NAME
+    pytm task remove PROJECT_NAME TASK_NAME
 
 * current task's status::
 

@@ -33,6 +33,7 @@ setup(
     packages=["PyTM", "PyTM.commands", "PyTM.core"],
     package_dir={"python-pytm": "PyTM"},
     include_package_data=True,
+    python_requires=">=3.12",
     install_requires=["click", "rich", "filelock"],
     license="MIT",
     zip_safe=False,
@@ -46,5 +47,7 @@ setup(
         "License :: OSI Approved :: MIT License",
         "Natural Language :: English",
         "Programming Language :: Python :: 3.12",
+        "Programming Language :: Python :: 3.13",
+        "Programming Language :: Python :: 3.14",
     ],
 )
