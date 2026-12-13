@@ -10,7 +10,7 @@ from PyTM import settings
 from PyTM.commands.common import (
     Group,
     active_task,
-    confirm_removal,
+    confirm,
     find_project,
     load,
     project_argument,
@@ -19,7 +19,7 @@ from PyTM.commands.common import (
     yes_option,
 )
 from PyTM.console import console, fail, hint, say
-from PyTM.core import data_handler, project_handler, task_handler
+from PyTM.core import data_handler, invoice_handler, project_handler, task_handler
 from PyTM.core.durations import format_duration
 
 # Above this, a task was more likely forgotten than worked on.
@@ -115,6 +115,17 @@ def print_summary(state, project_name, project_info):
     console.print(
         f"[bold]Total time[/bold]: {format_duration(total_seconds(project_info))}"
     )
+    last = invoice_handler.last_invoice(project_info)
+    if last:
+        seconds = sum(
+            max(0, invoice_handler.uninvoiced_seconds(task))
+            for task in tasks.values()
+            if task["status"] != settings.ABORTED
+        )
+        console.print(
+            f"[bold]Not invoiced yet[/bold]: {format_duration(seconds)} "
+            f"(last invoiced on {last['at'][:10]})"
+        )
 
 
 def print_projects():
@@ -326,7 +337,7 @@ def remove(project_name, yes):
     project_name = find_project(data, state, project_name)
     info = data[project_name]
     count = len(info.get("tasks", {}))
-    confirm_removal(
+    confirm(
         f"Delete project '{project_name}' with {count} task{'' if count == 1 else 's'} "
         f"and {format_duration(total_seconds(info))} of tracked time?",
         yes,

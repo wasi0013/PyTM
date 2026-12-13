@@ -216,7 +216,9 @@ Generate Invoice::
     pytm invoice auto PROJECT_NAME
     pytm invoice manual
 
-``invoice auto`` shows the invoice first, so you can check and change it.
+``invoice auto`` shows the invoice first, so you can check and change it. It only
+bills time that isn't on an earlier invoice; ``pytm invoice undo PROJECT_NAME``
+makes the last invoice's time billable again.
 Invoices are saved in ``~/.pytm/invoices`` and never overwrite an earlier one.
 A project marked as not billable is only invoiced with ``--force``.
 

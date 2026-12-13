@@ -71,6 +71,8 @@ def invoices(pytm_home):
 def test_only_missing_details_are_asked_and_only_once(review, pytm_home):
     output = review(*zip(MISSING, ["Ada", "50", "Acme"]), (REVIEW, "y"))
     assert "your name, your hourly rate in USD, client name." in output
+    run("start", "build")
+    run("task", "edit", "build", "--duration", "1")
     output = review((REVIEW, None))
     assert "Saved for your next" not in output
     assert len(invoices(pytm_home)) == 2
@@ -187,8 +189,9 @@ def test_an_unusable_saved_rate_is_asked_again(known):
 def test_review_points_out_likely_mistakes(known):
     run("start", "leftover")
     run("stop")
-    assert "Some tasks have no billable time" in known((REVIEW, "y"))
-    output = known((REVIEW, "y"), options=["--discount", "500"])
+    output = known((REVIEW, "n"), exit_code=1)
+    assert "Some tasks have no billable time" in output
+    output = known((REVIEW, "n"), options=["--discount", "500"], exit_code=1)
     assert "discount is more than the subtotal" in output
     run("task", "remove", "design")
     assert "nothing to bill" in known((REVIEW, "y"))

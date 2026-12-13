@@ -155,6 +155,23 @@ Invoices
 
   A project marked as not billable is only invoiced with ``--force``.
 
+  Each invoice only has the time that isn't on an earlier invoice of the
+  project. ``pytm project summary`` shows how much still has to be invoiced.
+
+* Create the last invoice again because something on it was wrong. This makes
+  its time billable again; it doesn't delete the file::
+
+    pytm invoice undo PROJECT_NAME
+    pytm invoice auto PROJECT_NAME
+
+* Mark time as already invoiced, if you billed it some other way::
+
+    pytm invoice mark PROJECT_NAME
+    pytm invoice mark PROJECT_NAME --until 2026-11-30
+
+  Versions before 0.0.20 didn't keep track of what was invoiced. If you invoiced
+  a project with one of those, do this once before its next invoice.
+
 * Create an invoice by typing in the tasks and hours yourself::
 
     pytm invoice manual

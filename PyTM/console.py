@@ -9,7 +9,7 @@ def say(message):
     Prints a one-line message. Never wrapped, so that a command or a path
     in it can be copied.
     """
-    console.print(message, soft_wrap=True)
+    console.print(message, soft_wrap=True, highlight=False)
 
 
 def hint(message):

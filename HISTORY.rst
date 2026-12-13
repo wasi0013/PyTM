@@ -124,6 +124,18 @@ History
 0.0.20 (unreleased)
 -------------------
 
+* **Billing fix: time is only invoiced once.** `invoice auto` used to bill all
+  of a project's time again on every invoice. It now leaves out what's on an
+  earlier invoice, and stops if there is nothing new.
+
+  **If you invoiced a project with an older version**, that wasn't recorded, so
+  run `pytm invoice mark PROJECT --until YYYY-MM-DD` once, with the last day you
+  billed. `invoice auto` warns you when it finds such an invoice.
+* `pytm invoice undo PROJECT` makes the last invoice's time billable again, for
+  when an invoice was wrong.
+* `project summary` and `summary` show how much time isn't invoiced yet, once a
+  project has an invoice.
+
 New:
 
 * `pytm start TASK --project PROJECT`, `pytm stop` and `pytm status`: start a

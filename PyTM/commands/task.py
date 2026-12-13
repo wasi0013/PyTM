@@ -6,7 +6,7 @@ from PyTM.commands.common import (
     Group,
     active_task,
     complete_removal,
-    confirm_removal,
+    confirm,
     find_project,
     find_task,
     load,
@@ -283,7 +283,7 @@ def remove(names, project_name, yes):
     project_name = find_project(data, state, project_name)
     task_name = find_task(data, state, project_name, names[-1])
     info = data[project_name]["tasks"][task_name]
-    confirm_removal(
+    confirm(
         f"Delete task '{task_name}' of project '{project_name}' with "
         f"{format_duration(task_handler.total_duration(info))} of tracked time?",
         yes,

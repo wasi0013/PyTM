@@ -139,9 +139,9 @@ def _in_terminal():
     return sys.stdin.isatty()
 
 
-def confirm_removal(message, yes):
+def confirm(message, yes):
     """
-    Asks before deleting, but only when someone is there to answer: scripts
+    Asks before doing something that loses information, but only when someone is there to answer: scripts
     that worked before this question existed keep working.
     """
     if not yes and _in_terminal():

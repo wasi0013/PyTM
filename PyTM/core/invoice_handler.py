@@ -52,18 +52,110 @@ def save(html, folder, title, invoice_number):
             attempt += 1
 
 
-def freeze(project):
+def invoiced_seconds(task):
+    """Seconds of a task that are on earlier invoices."""
+    return sum(entry["seconds"] for entry in task.get("invoiced", []))
+
+
+def uninvoiced_seconds(task):
     """
-    Returns a copy of the project with its running tasks stopped at this
-    moment, so the invoice that's reviewed is the one that gets created. The
-    stored task keeps running.
+    Seconds of a task that still have to be invoiced. Negative if the task
+    was corrected to less than what was already invoiced: that comes off the
+    next time that's tracked on it.
+    """
+    return task_handler.total_duration(task) - invoiced_seconds(task)
+
+
+def _is_billable(seconds):
+    return _round(seconds / 3600) > 0
+
+
+def billable(project):
+    """
+    Returns a copy of the project with only the time that hasn't been
+    invoiced yet, as of this moment: the invoice that's reviewed is the one
+    that gets created. The stored tasks aren't changed, and keep running.
+
+    Once a project has an invoice, tasks without new time are left out. So is
+    time that rounds to 0.00 hours; it's billed along with later time.
     """
     project = copy.deepcopy(project)
-    for task in project.get("tasks", {}).values():
-        task["duration"] = task_handler.total_duration(task)
+    invoiced_before = last_invoice(project) is not None
+    tasks = {}
+    for name, task in project.get("tasks", {}).items():
+        seconds = uninvoiced_seconds(task)
+        if invoiced_before and not _is_billable(seconds):
+            continue
+        task["duration"] = seconds
         if task["status"] == settings.STARTED:
             task["status"] = settings.PAUSED
+        tasks[name] = task
+    project["tasks"] = tasks
     return project
+
+
+def record(project, seconds_by_task, number=None, file=None):
+    """
+    Remembers on each task how much of it was invoiced. Everything recorded
+    in one call has the same `at`, which is what identifies the invoice:
+    numbers are free text, and don't have to be unique.
+    """
+    at = f"{datetime.datetime.now()}"
+    for name, seconds in seconds_by_task.items():
+        if _is_billable(seconds):
+            project["tasks"][name].setdefault("invoiced", []).append(
+                {"at": at, "seconds": seconds, "number": number, "file": file}
+            )
+
+
+def last_invoice(project):
+    """
+    The latest recorded invoice as `{at, number, file, seconds}`, or None.
+    """
+    entries = [
+        entry
+        for task in project.get("tasks", {}).values()
+        for entry in task.get("invoiced", [])
+    ]
+    if not entries:
+        return None
+    last = max(entries, key=lambda entry: entry["at"])
+    seconds = sum(entry["seconds"] for entry in entries if entry["at"] == last["at"])
+    return {**last, "seconds": seconds}
+
+
+def forget(project, at):
+    """Makes the time of the invoice recorded at `at` billable again."""
+    for task in project.get("tasks", {}).values():
+        if "invoiced" in task:
+            task["invoiced"] = [e for e in task["invoiced"] if e["at"] != at]
+            if not task["invoiced"]:
+                del task["invoiced"]
+
+
+def _display_name(task_name):
+    return task_name.replace("_", " ").replace("-", " ").title()
+
+
+def find_files(folder, project, project_title):
+    """
+    Names of the saved invoices that look like they're for a project: they
+    have its title or, because versions before 0.0.20 left that empty unless
+    it was set, no title but one of its tasks.
+    """
+    titled = f">Project: {escape(project_title)}</h1>"
+    cells = [f">{escape(_display_name(name))}</td>" for name in project["tasks"]]
+    found = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+        if name.endswith(".html"):
+            path = os.path.join(folder, name)
+            with open(path, encoding="utf-8", errors="replace") as f:
+                html = f.read()
+            if titled in html or (
+                ">Project: </h1>" in html and any(cell in html for cell in cells)
+            ):
+                found.append(name)
+    return found
 
 
 def calculate(project, hourly_rate, discount=0):
@@ -85,7 +177,7 @@ def calculate(project, hourly_rate, discount=0):
         subtotal += fee
         rows.append(
             {
-                "name": name.replace("_", " ").replace("-", " ").title(),
+                "name": _display_name(name),
                 "description": str(task.get("description", "-")),
                 "hours": hours,
                 "fee": fee,

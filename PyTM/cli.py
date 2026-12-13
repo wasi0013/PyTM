@@ -18,11 +18,13 @@ from PyTM import __version__, settings
 from PyTM.commands.backup import backup
 from PyTM.commands.common import (
     Group,
+    confirm,
     find_project,
     load,
     project_argument,
     project_option,
     task_argument,
+    yes_option,
 )
 from PyTM.commands.hook import hook
 from PyTM.commands.project import (
@@ -140,16 +142,18 @@ def parse_project_date(value):
     return value
 
 
-def save_invoice(html, title, invoice_number, non_interactive):
+def invoices_folder():
+    return os.path.join(settings.data_folder, "invoices")
+
+
+def save_invoice(html, title, invoice_number):
     """
-    Saves a generated invoice, then moves the default invoice number on if
+    Saves a generated invoice and returns its path. Then moves the default invoice number on if
     this invoice used it (also when `config invoice` was never run, or every
     invoice would be number 13). In that order, so a failed invoice doesn't
     use up a number.
     """
-    html_file = invoice_handler.save(
-        html, os.path.join(settings.data_folder, "invoices"), title, invoice_number
-    )
+    html_file = invoice_handler.save(html, invoices_folder(), title, invoice_number)
 
     def advance_number(state):
         texts = state.setdefault("config", {}).setdefault("invoice", {})
@@ -162,8 +166,11 @@ def save_invoice(html, title, invoice_number, non_interactive):
 
     data_handler.update(advance_number, settings.state_filepath)
     say(f"Saved invoice {escape(str(invoice_number))}: {escape(html_file)}")
-    if not non_interactive:
-        webbrowser.open(pathlib.Path(html_file).absolute().as_uri(), autoraise=True)
+    return html_file
+
+
+def open_invoice(html_file):
+    webbrowser.open(pathlib.Path(html_file).absolute().as_uri(), autoraise=True)
 
 
 def print_version(ctx, param, value):
@@ -671,7 +678,9 @@ def _ask_field(details, field, value=None, non_interactive=False):
     details[field] = prompt_value(value, label, details[field], non_interactive, check)
 
 
-def _create_invoice(details, project, non_interactive):
+def _create_invoice(details, project):
+    """Saves the invoice and returns its path."""
+
     def part(prefix):
         return {
             key.removeprefix(prefix): value
@@ -691,7 +700,7 @@ def _create_invoice(details, project, non_interactive):
         project,
         parse_discount(details["discount"]),
     )
-    save_invoice(html, details["title"], details["invoice_number"], non_interactive)
+    return save_invoice(html, details["title"], details["invoice_number"])
 
 
 def _warn_about_missing_names(details):
@@ -873,6 +882,91 @@ def _is_missing(details, field):
     return not str(details[field]).strip()
 
 
+def _invoice_label(entry):
+    day = entry["at"][:10]
+    if entry["file"] is None:
+        return f"the time marked as invoiced on {day}"
+    return f"invoice {entry['number']} from {day}"
+
+
+def _print_invoiced_before(project_name, stored_project, project, details):
+    """
+    Says which time is left out because it was invoiced before. Stops the
+    command if that's all of it.
+    """
+    last = invoice_handler.last_invoice(stored_project)
+    if last is None:
+        files = invoice_handler.find_files(
+            invoices_folder(), stored_project, details["project_title"]
+        )
+        if files:
+            say(
+                f"[yellow]There may already be an invoice for this project "
+                f"({escape(files[-1])}), but no time is marked as invoiced. If it was "
+                "billed before, mark it first, or it's billed again:[/yellow]"
+            )
+            say(f"  pytm invoice mark '{escape(project_name)}' --until YYYY-MM-DD")
+        return
+    if all(info["status"] == settings.ABORTED for info in project["tasks"].values()):
+        fail(
+            f"Project '{project_name}' has no new time since {_invoice_label(last)}.",
+            f"To invoice that time again, run `pytm invoice undo {project_name}` first.",
+        )
+    tasks = stored_project["tasks"].values()
+    before = sum(invoice_handler.invoiced_seconds(task) for task in tasks)
+    say(
+        f"Left out {format_duration(before)} that was invoiced before, most recently "
+        f"{escape(_invoice_label(last))}."
+    )
+    for name, info in stored_project["tasks"].items():
+        seconds = invoice_handler.uninvoiced_seconds(info)
+        if info.get("invoiced") and round(seconds) < 0:
+            say(
+                f"[yellow]Task '{escape(name)}' was corrected to "
+                f"{format_duration(-seconds)} less than what was invoiced. That comes "
+                "off the next time tracked on it.[/yellow]"
+            )
+
+
+def _check_unchanged(project_name, stored_project):
+    """
+    Another terminal may have invoiced, renamed or removed something while
+    the review was open. The time couldn't be recorded correctly then.
+    """
+
+    def invoiced(project):
+        return {
+            name: task.get("invoiced")
+            for name, task in project.get("tasks", {}).items()
+        }
+
+    now = invoiced(data_handler.load_data().get(project_name, {}))
+    if any(
+        name not in now or now[name] != entries
+        for name, entries in invoiced(stored_project).items()
+    ):
+        fail(
+            f"Project '{project_name}' was changed in the meantime.",
+            "No invoice was created. Run the command again.",
+        )
+
+
+def _record_invoice(project_name, project, number, html_file):
+    billed = {
+        name: task["duration"]
+        for name, task in project["tasks"].items()
+        if task["status"] != settings.ABORTED
+    }
+
+    def save(data):
+        invoice_handler.record(
+            data[project_name], billed, str(number), os.path.basename(html_file)
+        )
+        return data
+
+    data_handler.update(save)
+
+
 @invoice.command()
 @project_argument()
 @click.option(
@@ -886,7 +980,7 @@ def auto(project_name, force, non_interactive, **options):
     """
     Create an invoice from the time tracked on a project.
 
-    Shows the invoice first, so you can check it and change any detail. Only
+    Only bills time that isn't on an earlier invoice of the project. Shows the invoice first, so you can check it and change any detail. Only
     asks for your name, hourly rate and client if they aren't saved yet.
     """
     data, state = load()
@@ -903,8 +997,9 @@ def auto(project_name, force, non_interactive, **options):
                 f"[yellow]Task '{escape(task_name)}' is still running; "
                 "it's billed up to this moment.[/yellow]"
             )
-    project = invoice_handler.freeze(project)
+    stored_project, project = project, invoice_handler.billable(project)
     details = _invoice_defaults(project, project_name)
+    _print_invoiced_before(project_name, stored_project, project, details)
     asked = []
     if not non_interactive:
         asked = [
@@ -916,10 +1011,102 @@ def auto(project_name, force, non_interactive, **options):
         _ask_field(details, field, options[field], non_interactive=field not in asked)
     if not non_interactive:
         _review_invoice(details, project)
-    _create_invoice(details, project, non_interactive)
+    _check_unchanged(project_name, stored_project)
+    html_file = _create_invoice(details, project)
+    _record_invoice(project_name, project, details["invoice_number"], html_file)
     _remember(project_name, details, asked)
     if non_interactive:
         _warn_about_missing_names(details)
+    else:
+        open_invoice(html_file)
+
+
+@invoice.command()
+@project_argument()
+@yes_option
+def undo(project_name, yes):
+    """
+    Make the time of a project's last invoice billable again.
+
+    Use this when an invoice was wrong and you want to create it again. The
+    file itself isn't deleted.
+    """
+    data, state = load()
+    last = invoice_handler.last_invoice(data[find_project(data, state, project_name)])
+    if not last:
+        fail(f"Project '{project_name}' has no recorded invoices.")
+    confirm(
+        f"Make the {format_duration(last['seconds'])} of {_invoice_label(last)} "
+        "billable again?",
+        yes,
+    )
+
+    def forget(data):
+        if project_name in data:
+            invoice_handler.forget(data[project_name], last["at"])
+        return data
+
+    data_handler.update(forget)
+    say(
+        f"{format_duration(last['seconds'])} of {escape(_invoice_label(last))} can be "
+        "invoiced again."
+    )
+    if last["file"]:
+        hint(
+            f"The file {escape(last['file'])} is still there. To use the same number "
+            f"again, pass --invoice-number {escape(str(last['number']))}."
+        )
+
+
+@invoice.command()
+@project_argument()
+@click.option(
+    "--until",
+    type=click.DateTime(["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Only mark time up to and including this day. Default: all time so far.",
+)
+def mark(project_name, until):
+    """
+    Mark time as already invoiced, without creating an invoice.
+
+    For time you billed some other way, or with a version before 0.0.20,
+    which didn't keep track of it. `pytm invoice undo` reverses this.
+    """
+    data, state = load()
+    find_project(data, state, project_name)
+    marked = {}
+
+    def mark_tasks(data):
+        if project_name not in data:
+            return data
+        project = data[project_name]
+        before_until = {}
+        if until:
+            before_until = digest_handler.collect(
+                {project_name: project},
+                datetime.datetime.min,
+                until + datetime.timedelta(days=1),
+            ).get(project_name, {})
+        for name, info in project["tasks"].items():
+            seconds = invoice_handler.uninvoiced_seconds(info)
+            if until:
+                tracked = before_until.get(name, {}).get("seconds", 0)
+                seconds = min(seconds, tracked - invoice_handler.invoiced_seconds(info))
+            if info["status"] != settings.ABORTED and seconds > 0:
+                marked[name] = seconds
+        invoice_handler.record(project, marked)
+        return data
+
+    data_handler.update(mark_tasks)
+    if not marked:
+        fail(f"Project '{project_name}' has no uninvoiced time to mark.")
+    for name, seconds in marked.items():
+        say(f"  [green]{escape(name)}[/green]: {format_duration(seconds)}")
+    say(
+        f"Marked {format_duration(sum(marked.values()))} of "
+        f"[blue]{escape(project_name)}[/blue] as already invoiced."
+    )
 
 
 @invoice.command()
@@ -974,8 +1161,10 @@ def manual(tasks, non_interactive, **options):
             }
     project["tasks"] = tasks_dict
     _ask_field(details, "discount", options["discount"], non_interactive)
-    _create_invoice(details, project, non_interactive)
+    html_file = _create_invoice(details, project)
     _warn_about_missing_names(details)
+    if not non_interactive:
+        open_invoice(html_file)
 
 
 @click.command()
