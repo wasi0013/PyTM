@@ -12,6 +12,36 @@ def calculate_duration(date1, date2):
     )
 
 
+def live_seconds(task):
+    """
+    Seconds accrued by a running task since it was last started/resumed,
+    i.e. the part not folded into `duration` yet. 0 if it isn't running.
+    """
+    since = task.get("since")
+    if task.get("status") != settings.STARTED or not since:
+        return 0
+    return calculate_duration(f"{datetime.datetime.now()}", since)
+
+
+def total_duration(task):
+    """
+    Total seconds logged on a task, including the open session of a task
+    that's still running. Reports and invoices must use this rather than
+    `task["duration"]`, which only changes when the task stops.
+    """
+    return task["duration"] + live_seconds(task)
+
+
+def running_tasks(data):
+    """Returns `[(project_name, task_name, live_seconds), ...]`."""
+    return [
+        (project_name, task_name, live_seconds(task))
+        for project_name, project in data.items()
+        for task_name, task in project.get("tasks", {}).items()
+        if task.get("status") == settings.STARTED
+    ]
+
+
 def _close_open_session(task, end):
     """
     Closes the most recent open session (`end is None`), if any. Tasks
@@ -146,8 +176,7 @@ def pause_all(data, project_name):
     """
     Pauses every currently running task within a project.
 
-    Used when switching away from a project entirely (e.g. an ambient
-    hook `cd`-ing to a different linked directory): `state`'s
+    Used when a project is paused/finished/aborted: `state`'s
     `CURRENT_TASK` only tracks one task, but a project can have another
     task left running from an earlier visit (started manually, or by a
     hook resolve that didn't get to update state before the directory
@@ -161,23 +190,46 @@ def pause_all(data, project_name):
     return data
 
 
+def pause_running(data, keep=None):
+    """
+    Pauses every running task in every project, except `keep` (a
+    `(project_name, task_name)` pair). One person works on one thing at a
+    time, so two running tasks always means the same hour billed twice.
+    """
+    for project_name, task_name, _ in running_tasks(data):
+        if (project_name, task_name) != keep:
+            pause(data, project_name, task_name)
+    return data
+
+
+def start(data, project_name, task_name):
+    """
+    Starts/resumes a task and pauses any other running one, in a single
+    locked read-modify-write. A no-op for the task if it's already running.
+    """
+    if not data.get(project_name):
+        return data
+    data = pause_running(data, keep=(project_name, task_name))
+    return create(data, project_name, task_name)
+
+
 def switch(data, project_name, to_task_name):
     """
-    Atomically pauses every running task in `project_name` and
+    Atomically pauses every running task (in any project) and
     starts/resumes `to_task_name`, all within a single locked
     read-modify-write. This closes the gap where switching tasks used to
     be two separate, independently-locked `update()` calls: a crash
     between them could leave the old task paused with nothing active, or
     (worse) two tasks simultaneously marked running.
 
-    Deliberately pauses *every* running task via `pause_all` rather than
-    a single caller-supplied "from" task: a project can have a task left
+    Deliberately pauses *every* running task via `pause_running` rather
+    than a single caller-supplied "from" task: there can be a task left
     running that `state`'s recorded current task doesn't know about
     (started manually, or by an earlier hook resolve that didn't get to
     update state), and pausing only the recorded one would leave that
     other task silently double-accruing time alongside the new one.
     """
-    data = pause_all(data, project_name)
+    data = pause_running(data)
     data = create(data, project_name, to_task_name)
     return data
 
@@ -199,13 +251,27 @@ def edit(data, project_name, task_name, duration_hours):
     to the session-based path (which would then only see the delta),
     silently dropping its original duration from every digest it used to
     show up in.
+
+    A running task is corrected as of now: the time since it was last
+    resumed is folded in first and a new session opened, so that time
+    isn't added on top of the corrected total once the task stops.
     """
     if data.get(project_name):
         task = data.get(project_name)["tasks"].get(task_name)
         if task:
+            now = f"{datetime.datetime.now()}"
             new_duration = duration_hours * 3600
-            original_duration = task.get("duration", 0)
             sessions = task.setdefault("sessions", [])
+            since = task.get("since")
+            if task.get("status") == settings.STARTED and since:
+                task["duration"] += calculate_duration(now, since)
+                if sessions:
+                    _close_open_session(task, now)
+                else:
+                    sessions.append({"start": since, "end": now})
+                task["since"] = now
+                sessions.append({"start": now, "end": None})
+            original_duration = task.get("duration", 0)
             if not sessions and task.get("finished_at"):
                 finished_at = task["finished_at"]
                 sessions.append(
@@ -216,7 +282,6 @@ def edit(data, project_name, task_name, duration_hours):
                     }
                 )
             delta = new_duration - original_duration
-            now = f"{datetime.datetime.now()}"
             sessions.append({"start": now, "end": now, "delta": delta})
             task["duration"] = new_duration
     return data

@@ -1,7 +1,9 @@
 #!/usr/bin/python
 # -*- coding: utf-8 -*-
 import datetime
+import math
 import os
+import pathlib
 import shutil
 import webbrowser
 
@@ -18,7 +20,7 @@ from PyTM.commands.hook import hook
 from PyTM.commands.project import project, get_duration_str
 from PyTM.commands.task import task
 from PyTM.console import console
-from PyTM.core import data_handler, digest_handler, invoice_handler
+from PyTM.core import data_handler, digest_handler, invoice_handler, task_handler
 
 
 def init_data_store(show_messages=False):
@@ -74,6 +76,71 @@ def confirm_value(value, message, default=True, non_interactive=False):
     if non_interactive:
         return default
     return Confirm.ask(message, default=default)
+
+
+def parse_amount(value, label):
+    """
+    Validates a number that ends up on an invoice, so a typo is reported
+    instead of crashing (or billing `nan`).
+    """
+    try:
+        amount = float(value)
+    except ValueError:
+        amount = math.nan
+    if not math.isfinite(amount) or amount < 0:
+        raise click.ClickException(
+            f"{label} must be a number, 0 or higher; got '{value}'."
+        )
+    return amount
+
+
+def parse_hourly_rate(value):
+    if not str(value).strip():
+        raise click.ClickException(
+            "No hourly rate set. Pass --hourly-rate, or save a default with "
+            "`pytm config user`."
+        )
+    return parse_amount(value, "Hourly rate")
+
+
+def parse_discount(value):
+    return parse_amount(value, "Discount") if str(value).strip() else 0
+
+
+def parse_project_date(value):
+    try:
+        datetime.datetime.fromisoformat(value)
+    except ValueError:
+        raise click.ClickException(
+            f"Project date must look like YYYY-MM-DD, got '{value}'."
+        )
+    return value
+
+
+def save_invoice(html, title, invoice_number, non_interactive):
+    """
+    Saves a generated invoice, then moves the default invoice number on if
+    this invoice used it (also when `config invoice` was never run, or every
+    invoice would be number 13). In that order, so a failed invoice doesn't
+    use up a number.
+    """
+    html_file = invoice_handler.save(
+        html, os.path.join(settings.data_folder, "invoices"), title, invoice_number
+    )
+
+    def advance_number(state):
+        texts = state.setdefault("config", {}).setdefault("invoice", {})
+        if texts.get("invoice_number", "13") == invoice_number:
+            try:
+                texts["invoice_number"] = f"{int(invoice_number) + 1}"
+            except ValueError:
+                pass  # a custom, non-numeric scheme: nothing to increment
+        return state
+
+    data_handler.update(advance_number, settings.state_filepath)
+    console.print(f"The invoice is available in {html_file}")
+    if not non_interactive:
+        webbrowser.open(pathlib.Path(html_file).absolute().as_uri(), autoraise=True)
 
 
 def print_version(ctx, param, value):
@@ -457,19 +524,6 @@ def auto(
         invoice_texts.get("invoice_number", "13"),
         non_interactive,
     )
-    if state.get("config"):
-        if state.get("config").get("invoice"):
-            if invoice_number == state.get("config").get("invoice").get(
-                "invoice_number"
-            ):
-                try:
-                    state["config"]["invoice"][
-                        "invoice_number"
-                    ] = f'{int(state.get("config").get("invoice").get("invoice_number", "13")) + 1}'
-                    data_handler.save_data(state, settings.state_filepath)
-                except Exception as _:
-                    pass
-
     invoice_texts["title"] = prompt_value(
         title, "Invoice Title", invoice_texts.get("title", ""), non_interactive
     )
@@ -481,6 +535,12 @@ def auto(
     )
 
     project, user = data[project_name], config.get("user", {})
+    for running_project, task_name, _ in task_handler.running_tasks(data):
+        if running_project == project_name:
+            console.print(
+                f"[yellow]{task_name} is still running; "
+                "it's billed up to this moment.[/yellow]"
+            )
 
     if not project.get("meta"):
         project["meta"] = {}
@@ -493,6 +553,7 @@ def auto(
         f'{project.get("created_at", datetime.datetime.now())}',
         non_interactive,
     )
+    parse_project_date(project["created_at"])
     user["name"] = prompt_value(
         user_name, "Your Name", user.get("name", ""), non_interactive
     )
@@ -514,6 +575,7 @@ def auto(
         user.get("hourly_rate", ""),
         non_interactive,
     )
+    parse_hourly_rate(user["hourly_rate"])
     project["meta"]["client_name"] = prompt_value(
         client_name,
         "Bill To Name",
@@ -544,23 +606,11 @@ def auto(
         project["meta"].get("client_website", ""),
         non_interactive,
     )
-    discount = prompt_value(discount, "Discount?", "", non_interactive)
+    discount = parse_discount(prompt_value(discount, "Discount?", "", non_interactive))
     html = invoice_handler.generate(
         invoice_number, invoice_texts, user, project, discount
     )
-    try:
-        os.makedirs(os.path.join(settings.data_folder, "invoices"))
-    except Exception as _:
-        pass
-
-    html_file = os.path.join(
-        settings.data_folder, "invoices", f"{invoice_texts['title']}.html"
-    )
-    with open(html_file, "w") as f:
-        f.write(html)
-    console.print(f"The invoice is available in {html_file}")
-    if not non_interactive:
-        webbrowser.open(f"file:///{html_file}", autoraise=True)
+    save_invoice(html, invoice_texts["title"], invoice_number, non_interactive)
 
 
 @invoice.command()
@@ -632,19 +682,6 @@ def manual(
         invoice_texts.get("invoice_number", "13"),
         non_interactive,
     )
-    if state.get("config"):
-        if state.get("config").get("invoice"):
-            if invoice_number == state.get("config").get("invoice").get(
-                "invoice_number"
-            ):
-                try:
-                    state["config"]["invoice"][
-                        "invoice_number"
-                    ] = f'{int(state.get("config").get("invoice").get("invoice_number")) + 1}'
-                    data_handler.save_data(state, settings.state_filepath)
-                except Exception as _:
-                    pass
-
     invoice_texts["title"] = prompt_value(
         title, "Invoice Title", invoice_texts.get("title", ""), non_interactive
     )
@@ -666,6 +703,7 @@ def manual(
         f"{datetime.datetime.now()}",
         non_interactive,
     )
+    parse_project_date(project["created_at"])
     user["name"] = prompt_value(
         user_name, "Your Name", user.get("name", ""), non_interactive
     )
@@ -687,6 +725,7 @@ def manual(
         user.get("hourly_rate", ""),
         non_interactive,
     )
+    parse_hourly_rate(user["hourly_rate"])
     project["meta"]["client_name"] = prompt_value(
         client_name, "Bill To Name", "Anonymous Client", non_interactive
     )
@@ -710,7 +749,11 @@ def manual(
     for i, entry in enumerate(tasks, start=1):
         parts = entry.split(":", 2)
         task_name = parts[0] or f"Task {i}"
-        hours = float(parts[1]) if len(parts) > 1 and parts[1] else 0.0
+        hours = (
+            parse_amount(parts[1], f"Hours for task '{task_name}'")
+            if len(parts) > 1 and parts[1]
+            else 0.0
+        )
         description = parts[2] if len(parts) > 2 else "-"
         tasks_dict[task_name] = {
             "description": description,
@@ -728,26 +771,15 @@ def manual(
             task["duration"] = Prompt.ask(
                 "How many hours of work? (float)", default=0.0
             )
-            task["duration"] = float(task["duration"]) * 3600
+            task["duration"] = parse_amount(task["duration"], "Hours") * 3600
             task["status"] = settings.FINISHED
             tasks_dict[task_name] = task
     project["tasks"] = tasks_dict
-    discount = prompt_value(discount, "Discount?", "", non_interactive)
+    discount = parse_discount(prompt_value(discount, "Discount?", "", non_interactive))
     html = invoice_handler.generate(
         invoice_number, invoice_texts, user, project, discount
     )
-    try:
-        os.makedirs(os.path.join(settings.data_folder, "invoices"))
-    except Exception as _:
-        pass
-    html_file = os.path.join(
-        settings.data_folder, "invoices", f"{invoice_texts['title']}.html"
-    )
-    with open(html_file, "w") as f:
-        f.write(html)
-    console.print(f"The invoice is available in {html_file}")
-    if not non_interactive:
-        webbrowser.open(f"file:///{html_file}", autoraise=True)
+    save_invoice(html, invoice_texts["title"], invoice_number, non_interactive)
 
 
 @click.command()
@@ -771,7 +803,7 @@ def summary():
             continue
         duration = 0
         for task_name, t in project_data.items():
-            task_duration = int(round(t["duration"]))
+            task_duration = int(round(task_handler.total_duration(t)))
             duration += task_duration
             tree.add(
                 f"[green]{task_name}[/green]: {get_duration_str(task_duration)} ([i]{t['status']}[/i])"

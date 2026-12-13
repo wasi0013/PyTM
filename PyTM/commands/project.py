@@ -28,6 +28,57 @@ def get_duration_str(sum_of_durations):
     return duration
 
 
+# Above this, a task was more likely forgotten than worked on.
+LONG_SESSION_SECONDS = 8 * 3600
+
+
+def print_paused(data_before, keep=None):
+    """
+    Reports the tasks that starting something else just paused. Never
+    silent, because the paused time ends up on an invoice: a session long
+    enough to be a forgotten timer also gets a hint on how to correct it.
+    """
+    for project_name, task_name, seconds in task_handler.running_tasks(data_before):
+        if (project_name, task_name) == keep:
+            continue
+        console.print(
+            f"Paused task: [green]{task_name}[/green] "
+            f"([bold blue]{project_name}[/bold blue]) "
+            f"after {get_duration_str(int(round(seconds)))}."
+        )
+        if seconds >= LONG_SESSION_SECONDS:
+            console.print(
+                "[yellow]That's a long session. If it was left running by "
+                "mistake, correct it with:[/yellow]"
+            )
+            # Unwrapped and on its own line, so it can be copied.
+            console.print(
+                f"  pytm task edit '{task_name}' --project '{project_name}' "
+                "--duration HOURS",
+                soft_wrap=True,
+            )
+
+
+def _stop_project(state, project_name, stop_project, stop_task):
+    """
+    Applies `stop_project`/`stop_task` to the project and its active task,
+    and pauses anything else still running in it, as one locked write: a
+    stopped project must never have a task that keeps accruing time.
+    """
+    task_name = state.get(settings.CURRENT_TASK)
+
+    def stop(data):
+        data = stop_project(data, project_name)
+        if task_name:
+            data = stop_task(data, project_name, task_name)
+        return task_handler.pause_all(data, project_name)
+
+    data_handler.update(stop)
+    state[settings.CURRENT_PROJECT] = ""
+    state[settings.CURRENT_TASK] = ""
+    data_handler.save_data(state, settings.state_filepath)
+
+
 @click.group(invoke_without_command=True)
 @click.pass_context
 def project(ctx):
@@ -50,18 +101,7 @@ def abort():
     state = data_handler.load_data(settings.state_filepath)
     project_name = state.get(settings.CURRENT_PROJECT)
     if project_name:
-        data_handler.update(partial(project_handler.abort, project_name=project_name))
-        state[settings.CURRENT_PROJECT] = ""
-        if state.get(settings.CURRENT_TASK):
-            data_handler.update(
-                partial(
-                    task_handler.abort,
-                    project_name=project_name,
-                    task_name=state[settings.CURRENT_TASK],
-                )
-            )
-            state[settings.CURRENT_TASK] = ""
-        data_handler.save_data(state, settings.state_filepath)
+        _stop_project(state, project_name, project_handler.abort, task_handler.abort)
         console.print(f"[bold blue]{project_name}[/bold blue] aborted.")
     else:
         console.print("[bold red]No active project.")
@@ -75,18 +115,7 @@ def finish():
     state = data_handler.load_data(settings.state_filepath)
     project_name = state.get(settings.CURRENT_PROJECT)
     if project_name:
-        data_handler.update(partial(project_handler.finish, project_name=project_name))
-        state[settings.CURRENT_PROJECT] = ""
-        if state.get(settings.CURRENT_TASK):
-            data_handler.update(
-                partial(
-                    task_handler.finish,
-                    project_name=project_name,
-                    task_name=state[settings.CURRENT_TASK],
-                )
-            )
-            state[settings.CURRENT_TASK] = ""
-        data_handler.save_data(state, settings.state_filepath)
+        _stop_project(state, project_name, project_handler.finish, task_handler.finish)
         console.print(f"[bold blue]{project_name}[/bold blue] finished.")
     else:
         console.print("[bold red]No active project.")
@@ -100,18 +129,7 @@ def pause():
     state = data_handler.load_data(settings.state_filepath)
     project_name = state.get(settings.CURRENT_PROJECT)
     if project_name:
-        data_handler.update(partial(project_handler.pause, project_name=project_name))
-        state[settings.CURRENT_PROJECT] = ""
-        if state.get(settings.CURRENT_TASK):
-            data_handler.update(
-                partial(
-                    task_handler.pause,
-                    project_name=project_name,
-                    task_name=state[settings.CURRENT_TASK],
-                )
-            )
-            state[settings.CURRENT_TASK] = ""
-        data_handler.save_data(state, settings.state_filepath)
+        _stop_project(state, project_name, project_handler.pause, task_handler.pause)
         console.print(f"[bold blue]{project_name}[/bold blue] paused.")
     else:
         console.print("[bold red]No active project.")
@@ -131,11 +149,22 @@ def start(project_name):
             num += 1
             project_name = f"UNNAMED_{num}"
 
-    data_handler.update(partial(project_handler.create, project_name=project_name))
     state = data_handler.load_data(settings.state_filepath)
+    # Re-starting the project that's already active keeps its active task.
+    active_task = ""
+    if state.get(settings.CURRENT_PROJECT) == project_name:
+        active_task = state.get(settings.CURRENT_TASK) or ""
+    keep = (project_name, active_task)
+
+    def start_project(data):
+        data = task_handler.pause_running(data, keep=keep)
+        return project_handler.create(data, project_name)
+
+    data_handler.update(start_project)
     state[settings.CURRENT_PROJECT] = project_name
-    state[settings.CURRENT_TASK] = ""
+    state[settings.CURRENT_TASK] = active_task
     data_handler.save_data(state, settings.state_filepath)
+    print_paused(data, keep=keep)
     console.print(f"[bold blue]{project_name}[/bold blue] started.")
     if project_name not in data.keys():
         console.print(
@@ -153,6 +182,7 @@ def remove(project_name):
     data_handler.update(partial(project_handler.remove, project_name=project_name))
     if state.get(settings.CURRENT_PROJECT) == project_name:
         state[settings.CURRENT_PROJECT] = ""
+        state[settings.CURRENT_TASK] = ""
         data_handler.save_data(state, settings.state_filepath)
     console.print(f"[bold blue]{project_name}[/bold blue] removed.")
 
@@ -181,7 +211,7 @@ def summary(project_name):
     )
     duration = 0
     for task, t in project_data.items():
-        task_duration = int(round(t["duration"]))
+        task_duration = int(round(task_handler.total_duration(t)))
         duration += task_duration
         tree.add(
             f"[green]{task}[/green]: {get_duration_str(task_duration)} ([i]{t['status']}[/i])"

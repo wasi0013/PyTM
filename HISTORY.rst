@@ -141,8 +141,38 @@ History
   safely: git operations are serialized under their own lock, separate
   from `data_handler`'s per-file locks, so two `pytm` processes can't
   race on git's own index lock and silently drop one commit.
+* **Billing fix: only one task runs at a time.** ``task start`` and
+  ``project start`` now pause whatever else is running, in any project,
+  and say so. ``project finish``/``pause``/``abort`` stop every running
+  task in the project. Previously a forgotten task kept accruing time,
+  even after its project was finished. If you have one left over from an
+  earlier version, the next ``start`` pauses it and reports how long it
+  ran; correct it with ``pytm task edit``.
+* **Billing fix:** aborted tasks are no longer listed on invoices. They
+  were shown with a fee that the total didn't include.
+* **Invoice fees are now based on the hours shown**, rounded to 2
+  decimals, so hours x rate always matches the fee and the lines add up
+  to the subtotal. 20 minutes at $100/hour is 0.33 hours and $33.00
+  (was $33.33).
+* **Invoices never overwrite each other.** A second invoice with the same
+  title is saved as ``TITLE-NUMBER.html``.
+* the default invoice number now advances even if ``config invoice`` was
+  never run. Every such invoice used to be number 13.
+* ``summary``, ``project summary`` and ``invoice auto`` now include the
+  time of a task that's still running, instead of counting it as zero.
+* fixed ``task edit`` on a running task: the time since it was last
+  started is no longer added on top of the corrected duration.
+* a missing or invalid hourly rate, discount, project date or task hours
+  now gives a clear error instead of a traceback, and a failed invoice no
+  longer uses up an invoice number. A ``/`` in an invoice title works.
+* text on invoices is now HTML-escaped, so ``&`` and ``<`` show up
+  correctly. HTML in a foot note is shown as plain text.
+* ``project remove`` clears the active task, and ``task remove`` no longer
+  clears it when a task of the same name is removed from another project.
+* declared the Python 3.12+ requirement. Earlier versions could be
+  installed on older Pythons, where they crashed on launch.
 
-0.0.18 (unreleased)
+0.0.18 (2026-08-12)
 --------------------
 
 * **`pytm task switch NAME`**: atomically pauses the active task (if any)

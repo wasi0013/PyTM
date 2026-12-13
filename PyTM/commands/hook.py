@@ -182,15 +182,11 @@ def resolve(do_apply, path):
             current_task = state.get(settings.CURRENT_TASK)
 
             if current_project != project_name:
-                if current_project:
-                    # Pause every running task in the outgoing project,
-                    # not just the one `state` happens to point at —
-                    # another task can be left running from an earlier
-                    # visit, and leaving it running would silently keep
-                    # accruing time while we're elsewhere.
-                    data_handler.update(
-                        partial(task_handler.pause_all, project_name=current_project)
-                    )
+                # Pause every running task, not just the one `state`
+                # happens to point at — another task can be left running
+                # from an earlier visit, and leaving it running would
+                # silently keep accruing time while we're elsewhere.
+                data_handler.update(task_handler.pause_running)
                 data_handler.update(
                     partial(project_handler.create, project_name=project_name)
                 )
@@ -200,10 +196,9 @@ def resolve(do_apply, path):
                 current_task = ""
 
             if branch and branch != current_task:
-                # `switch` pauses every running task in `project_name`
-                # itself (not just `current_task`) before starting
-                # `branch` — covers a task left running in *this*
-                # project from an earlier, untracked visit too.
+                # `switch` pauses every running task itself (not just
+                # `current_task`) before starting `branch` — covers a
+                # task left running from an earlier, untracked visit too.
                 data_handler.update(
                     partial(
                         task_handler.switch,

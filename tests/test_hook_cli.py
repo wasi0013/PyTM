@@ -1,10 +1,11 @@
 import subprocess
+from functools import partial
 
 from click.testing import CliRunner
 
 from PyTM import settings
 from PyTM.cli import cli
-from PyTM.core import data_handler
+from PyTM.core import data_handler, task_handler
 
 
 def make_git_repo(path, branch="main"):
@@ -108,9 +109,12 @@ def test_hook_resolve_apply_pauses_every_running_task_not_just_current(
     runner.invoke(cli, ["hook", "link", "proj-b", "--path", repo_b])
 
     runner.invoke(cli, ["hook", "resolve", "--apply", "--path", repo_a])
-    # A second task is started in A manually — it's running, but it's not
-    # the one `state[CURRENT_TASK]` (still "main") points at once we leave.
-    runner.invoke(cli, ["task", "start", "other-task"])
+    # A second task is left running in A, unknown to `state`. Written
+    # directly: no command leaves two tasks running any more, but stores
+    # written by 0.0.18 and earlier can contain this.
+    data_handler.update(
+        partial(task_handler.create, project_name="proj-a", task_name="other-task")
+    )
 
     runner.invoke(cli, ["hook", "resolve", "--apply", "--path", repo_b])
 
@@ -127,19 +131,18 @@ def test_hook_resolve_apply_pauses_stale_running_task_in_incoming_project(
     OUTGOING project only, never checking the INCOMING project for a
     task already left running there (started manually, or by an earlier
     hook resolve that never got to update state before the directory
-    changed again). Ordinary usage reproduces it with no crash needed:
-    two `task start` calls in a row leave two tasks simultaneously
-    running (`task start` never pauses siblings), then `project pause`
-    only clears the recorded current task. Resolving into that project
-    later must not let the new branch task start running alongside the
-    stale one.
+    changed again). Resolving into that project later must not let the
+    new branch task start running alongside the stale one.
     """
     runner = CliRunner()
     repo = make_git_repo(tmp_path / "repo-a", branch="feature-y")
 
     runner.invoke(cli, ["project", "start", "proj-a"])
-    runner.invoke(cli, ["task", "start", "stale-task"])  # left running, untracked
     runner.invoke(cli, ["project", "start", "other-project"])  # state moves on
+    # Left running, untracked: possible in stores from 0.0.18 and earlier.
+    data_handler.update(
+        partial(task_handler.create, project_name="proj-a", task_name="stale-task")
+    )
 
     runner.invoke(cli, ["hook", "link", "proj-a", "--path", repo])
     result = runner.invoke(cli, ["hook", "resolve", "--apply", "--path", repo])

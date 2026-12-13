@@ -3,6 +3,7 @@ from functools import partial
 from PyTM.core import task_handler
 from PyTM.core import data_handler
 from PyTM import settings
+from PyTM.commands.project import print_paused
 from PyTM.console import console
 
 
@@ -110,10 +111,11 @@ def start(task_name):
                 num += 1
                 task_name = f"UNTITLED_{num}"
         data_handler.update(
-            partial(task_handler.create, project_name=project_name, task_name=task_name)
+            partial(task_handler.start, project_name=project_name, task_name=task_name)
         )
         state[settings.CURRENT_TASK] = task_name
         data_handler.save_data(state, settings.state_filepath)
+        print_paused(data, keep=(project_name, task_name))
         console.print(f"Started task: [green]{task_name}[/green].")
     else:
         console.print("[red bold]No active project.")
@@ -130,7 +132,10 @@ def remove(project_name, task_name):
     data_handler.update(
         partial(task_handler.remove, project_name=project_name, task_name=task_name)
     )
-    if state.get(settings.CURRENT_TASK) == task_name:
+    if (
+        state.get(settings.CURRENT_PROJECT) == project_name
+        and state.get(settings.CURRENT_TASK) == task_name
+    ):
         state[settings.CURRENT_TASK] = ""
         data_handler.save_data(state, settings.state_filepath)
     console.print(f"Removed task [green]{task_name}[/green].")
