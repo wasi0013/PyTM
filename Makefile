@@ -1,15 +1,18 @@
-.PHONY: help clean clean-pyc clean-build list test test-all coverage docs release sdist
+.PHONY: help clean clean-pyc clean-build format lint test test-all coverage docs dist
+
+# Commands run in the .venv described in CONTRIBUTING.rst. To use the tools
+# already on your PATH instead: make test RUN=
+RUN ?= uv run
 
 help:
-	@echo "clean-build - remove build artifacts"
-	@echo "clean-pyc - remove Python file artifacts"
-	@echo "lint - check style with flake8"
-	@echo "test - run tests quickly with the default Python"
-	@echo "test-all - run tests on every Python version with tox"
-	@echo "coverage - check code coverage quickly with the default Python"
-	@echo "docs - generate Sphinx HTML documentation, including API docs"
-	@echo "release - package and upload a release"
-	@echo "sdist - package"
+	@echo "clean - remove build and Python file artifacts"
+	@echo "format - format the code with black"
+	@echo "lint - check formatting with black, and look for mistakes with flake8"
+	@echo "test - run the tests"
+	@echo "test-all - run every check, with the tests on every supported Python"
+	@echo "coverage - measure test coverage and update the badge in README.rst"
+	@echo "docs - build the HTML documentation"
+	@echo "dist - build the package and check it, without uploading"
 
 clean: clean-build clean-pyc
 
@@ -23,37 +26,30 @@ clean-pyc:
 	find . -name '*.pyo' -exec rm -f {} +
 	find . -name '*~' -exec rm -f {} +
 
-lint:
-	flake8 PyTM test
+format:
+	$(RUN) black PyTM tests setup.py
 
-covtest:
-	py.test --cov-report json --cov                                                                                                                                                                   
-	
-test: covtest
-	sed -i "s/coverage-[0-9]\+%25/coverage-$(shell jq -r .totals.percent_covered_display  coverage.json)%25/g" README.rst
-	rm -rf coverage.json
+lint:
+	$(RUN) black --check PyTM tests setup.py
+	$(RUN) flake8 PyTM tests setup.py
+
+test:
+	$(RUN) pytest
+
+test-all:
+	uvx tox
 
 coverage:
-	coverage run --source PyTM setup.py test
-	coverage report -m
-	coverage html
-	sensible-browser 'htmlcov/index.html'
+	$(RUN) pytest --cov=PyTM --cov-report=term-missing --cov-report=html
+	total=$$($(RUN) coverage report --format=total) && \
+	sed "s/coverage-[0-9][0-9]*%25/coverage-$$total%25/" README.rst > README.rst.tmp && \
+	mv README.rst.tmp README.rst
+	@echo "Open htmlcov/index.html to see it line by line."
 
 docs:
-	rm -f docs/modules.rst
-	sphinx-apidoc -o docs/ PyTM
-	$(MAKE) -C docs clean
-	$(MAKE) -C docs html
-	rm -f docs/PyTM.rst
-	rm -f docs/PyTM.commands.rst
-	rm -f docs/PyTM.core.rst
-	rm -f docs/modules.rst
-	sensible-browser 'docs/_build/html/index.html'
+	cd docs && $(RUN) sphinx-build -b html . _build/html
+	@echo "Open docs/_build/html/index.html to read it."
 
-release: clean
-	python setup.py sdist
-	twine upload --verbose dist/*
-
-sdist: clean
-	python setup.py sdist
-	ls -l dist
+dist: clean
+	$(RUN) python -m build
+	$(RUN) twine check --strict dist/*

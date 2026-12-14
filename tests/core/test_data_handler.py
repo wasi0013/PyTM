@@ -34,7 +34,9 @@ def test_save_data(tmpdir):
 
 
 def test_update(tmpdir):
-    f = lambda d: {"user": "test"}
+    def f(d):
+        return {"user": "test"}
+
     tmp_path = tmpdir.join("pytm-test.json")
     tmp_path.write("[]")
     data_handler.update(f, tmp_path)

@@ -29,7 +29,7 @@
 .. |DocsStats| image:: https://readthedocs.org/projects/pytm/badge/?version=latest
    :target: https://pytm.readthedocs.io/
    :alt: Documentation Status
-.. |coverage| image:: https://img.shields.io/badge/coverage-97%25-blue
+.. |coverage| image:: https://img.shields.io/badge/coverage-98%25-blue
    :target: https://pytm.readthedocs.io/
    :alt: Documentation Status
 
@@ -287,8 +287,8 @@ Notes
 -----
 
 * **Author** - `Wasi <https://www.wasi0013.com/>`_ - (`wasi0013 <https://github.com/wasi0013>`_).
-* **License** - see the `LICENSE <LICENSE>`_ file.
-* **Contributing** - see `CONTRIBUTING.rst <CONTRIBUTING.rst>`_ for detail. You can also help by creating `issues <https://github.com/wasi0013/PyTM/issues/new/>`_.
+* **License** - see the `LICENSE <https://github.com/wasi0013/PyTM/blob/master/LICENSE>`_ file.
+* **Contributing** - see `CONTRIBUTING.rst <https://github.com/wasi0013/PyTM/blob/master/CONTRIBUTING.rst>`_ for details. You can also help by creating `issues <https://github.com/wasi0013/PyTM/issues/new/>`_.
 * **Version** - see the `tags on this repository <https://github.com/wasi0013/PyTM/tags>`_.
 * **Acknowledgments** - bootstrapped using `this cookiecutter package <https://github.com/audreyr/cookiecutter-pypackage>`_.
 * Built With :heart: using `Python <https://python.org/>`_.

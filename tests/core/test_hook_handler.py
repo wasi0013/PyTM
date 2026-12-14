@@ -60,7 +60,9 @@ def test_resolve_project_does_not_match_an_unnormalized_stored_key(tmp_path):
     assert hook_handler.resolve_project(links, str(real)) is None
 
 
-def test_current_branch_outside_git_repo_returns_none(tmp_path):
+def test_current_branch_outside_git_repo_returns_none(tmp_path, monkeypatch):
+    # The temp folder may itself be in a repo, so stop git looking above it.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
     assert hook_handler.current_branch(str(tmp_path)) is None
 
 

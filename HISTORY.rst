@@ -141,6 +141,8 @@ History
   on the invoice, so the others weren't billed.
 * `invoice manual` shows task names the way you typed them. "SEO audit" used to
   become "Seo Audit".
+* for contributors: releases are only uploaded to PyPI if the tests pass, and
+  the contributing guide, `make` commands and tox checks work again.
 
 0.0.20 (2026-12-13)
 -------------------

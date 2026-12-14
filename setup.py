@@ -1,17 +1,10 @@
 #!/usr/bin/env python
 
-import os
-import sys
-
 try:
     from setuptools import setup
 except ImportError:
     from setuptools._distutils import setup
 
-
-if sys.argv[-1] == "publish":
-    os.system("python setup.py sdist upload")
-    sys.exit()
 
 readme = open("README.rst").read()
 doclink = """
@@ -42,7 +35,7 @@ setup(
         "console_scripts": ["pytm=PyTM.cli:cli"],
     },
     classifiers=[
-        "Development Status :: 2 - Pre-Alpha",
+        "Development Status :: 4 - Beta",
         "Intended Audience :: Developers",
         "License :: OSI Approved :: MIT License",
         "Natural Language :: English",
