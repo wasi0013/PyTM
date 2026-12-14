@@ -105,7 +105,7 @@ def test_config_invoice_keeps_the_current_invoice_number(pytm_home, during_promp
 
 def test_config_invoice_can_keep_the_saved_logo(pytm_home, tmp_path):
     logo = tmp_path / "logo.png"
-    logo.write_bytes(b"png")
+    logo.write_bytes(b"\x89PNG\r\n\x1a\n")
     run("config", "invoice", "--non-interactive", "--logo", str(logo))
     result = run("config", "invoice", "--non-interactive", "--title", "New")
     assert "Error" not in result.output

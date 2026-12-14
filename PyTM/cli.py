@@ -36,10 +36,11 @@ from PyTM.commands.project import (
 from PyTM.commands.task import start_task, stop_tasks, task
 from PyTM.console import console, fail, hint, say
 from PyTM.core import data_handler, digest_handler, invoice_handler, task_handler
-from PyTM.core.durations import format_duration
+from PyTM.core.durations import format_duration, parse_hours
 
 DEFAULT_INVOICE_TITLE = "Invoice"
 DEFAULT_INVOICE_NUMBER = "13"
+LOGO_TYPES = "PNG, JPEG, SVG, GIF or WebP"
 
 
 def init_data_store():
@@ -124,8 +125,25 @@ def check_default_hourly_rate(value):
 
 
 def check_logo(value):
-    if value and not os.path.isfile(os.path.expanduser(value)):
-        raise click.ClickException(f"Logo file '{value}' doesn't exist.")
+    try:
+        invoice_handler.logo_source(value)
+    except ValueError as error:
+        raise click.ClickException(str(error))
+
+
+def check_logo_file(value):
+    if invoice_handler.is_url(value):
+        raise click.ClickException("The logo must be a file on this computer.")
+    check_logo(value)
+
+
+def parse_task_hours(value):
+    try:
+        return parse_hours(value)
+    except ValueError:
+        raise click.ClickException(
+            f"Hours must look like 2.5, 1h30m or 1:30; got '{value}'."
+        )
 
 
 def parse_discount(value):
@@ -440,7 +458,7 @@ def user(
 
 @config.command("invoice")
 @click.option("--title", default=None, help="Invoice title.")
-@click.option("--logo", default=None, help="Path of your logo, a .png file.")
+@click.option("--logo", default=None, help=f"Path of your logo: {LOGO_TYPES}.")
 @click.option("--foot-note", "foot_note", default=None, help="Invoice foot note.")
 @click.option(
     "--invoice-number",
@@ -470,11 +488,11 @@ def config_invoice(title, logo, foot_note, invoice_number, non_interactive):
     saved_logo = saved.get("logo", "")
     answers["logo"] = prompt_value(
         logo,
-        "Path of your logo, a .png file",
+        f"Path of your logo ({LOGO_TYPES})",
         saved_logo,
         non_interactive,
         # A saved logo that has gone missing shouldn't block other changes.
-        check=lambda value: value == saved_logo or check_logo(value),
+        check=lambda value: value == saved_logo or check_logo_file(value),
     )
     if answers["logo"] and answers["logo"] != saved_logo:
         stored_logo = os.path.join(settings.data_folder, "invoice-logo.png")
@@ -608,7 +626,7 @@ INVOICE_FIELDS = {
     ),
     "title": ("Invoice title", "Invoice title.", None),
     "foot_note": ("Foot note", "Text at the bottom of the invoice.", None),
-    "logo": ("Logo path", "Path of the logo.", None),
+    "logo": ("Logo path", f"Path of the logo: {LOGO_TYPES}.", check_logo),
     "project_title": ("Project title", "Project title to show.", None),
     "project_date": (
         "Project date (YYYY-MM-DD)",
@@ -675,6 +693,8 @@ def _invoice_defaults(project, default_title):
 
 def _ask_field(details, field, value=None, non_interactive=False):
     label, _, check = INVOICE_FIELDS[field]
+    if field == "logo" and value is None:
+        check = None  # a saved logo that can't be used is left out, with a warning
     details[field] = prompt_value(value, label, details[field], non_interactive, check)
 
 
@@ -703,7 +723,14 @@ def _create_invoice(details, project):
     return save_invoice(html, details["title"], details["invoice_number"])
 
 
-def _warn_about_missing_names(details):
+def _warn_about_logo(details):
+    try:
+        invoice_handler.logo_source(details["logo"])
+    except ValueError as error:
+        say(f"[yellow]{escape(str(error))} The invoice won't have a logo.[/yellow]")
+
+
+def _warn_about_missing_names(details, client_hint):
     missing = [
         label
         for label, field in (
@@ -715,8 +742,7 @@ def _warn_about_missing_names(details):
     if missing:
         say(f"[yellow]This invoice doesn't have {' or '.join(missing)}.[/yellow]")
         hint(
-            "Save them for next time with `pytm config user` and "
-            "`pytm config project PROJECT_NAME`."
+            f"Save your details with `pytm config user`, the client's with {client_hint}."
         )
 
 
@@ -744,6 +770,9 @@ def _print_invoice(details, project):
     )
     table = Table(show_footer=True)
     table.add_column("Task", footer="Subtotal\nDiscount\nTotal")
+    described = any(row["description"].strip(" -") for row in figures["rows"])
+    if described:
+        table.add_column("Description")
     table.add_column(
         "Hours",
         justify="right",
@@ -759,6 +788,7 @@ def _print_invoice(details, project):
         style = None if row["hours"] else "yellow"
         table.add_row(
             escape(row["name"]),
+            *([escape(row["description"])] if described else []),
             f"{row['hours']:,.2f}",
             f"{row['fee']:,.2f}",
             style=style,
@@ -766,6 +796,7 @@ def _print_invoice(details, project):
     console.print(table)
     if details["foot_note"]:
         console.print(f"Foot note: {escape(details['foot_note'])}", highlight=False)
+    _warn_about_logo(details)
 
     aborted = [
         name
@@ -782,32 +813,99 @@ def _print_invoice(details, project):
         say("[yellow]The discount is more than the subtotal.[/yellow]")
 
 
-def _edit_invoice(details):
+def _new_task(name, hours, description="-"):
+    """A task that's typed in, for `invoice manual`."""
+    return {
+        "name": name,
+        "description": description,
+        "duration": hours * 3600,
+        "status": settings.FINISHED,
+    }
+
+
+def _task_list(tasks):
+    """Not keyed by name: the same task can be on an invoice more than once."""
+    return {str(number): task for number, task in enumerate(tasks, start=1)}
+
+
+def _ask_task(number, task=None):
+    """Asks for a new task, or for changes to one. None if it's to be removed."""
+    task = task or _new_task(f"Task {number}", 0)
+    name = prompt_value(None, "Task name", task["name"])
+    if name == "-":
+        return None
+    description = prompt_value(None, "Task description", task["description"])
+    hours = f"{task['duration'] / 3600:g}"
+    answer = prompt_value(
+        None, "Hours worked, like 2.5 or 1h30m", hours, check=parse_task_hours
+    )
+    # Unchanged hours are kept exactly, not as they're shown.
+    exact = task["duration"] / 3600 if answer == hours else parse_task_hours(answer)
+    return _new_task(name, exact, description)
+
+
+def _edit_tasks(project, position):
+    """Changes the task at `position`, or adds one if that's past the last."""
+    tasks = list(project["tasks"].values())
+    if position < len(tasks):
+        hint("Enter keeps the current value, - as the name removes the task.")
+        changed = _ask_task(position + 1, tasks[position])
+        tasks[position : position + 1] = [changed] if changed else []
+    else:
+        added = _ask_task(position + 1)
+        tasks += [added] if added else []
+    project["tasks"] = _task_list(tasks)
+
+
+def _print_numbered(lines, start=1):
+    console.print()
+    for number, line in enumerate(lines, start=start):
+        console.print(f"{number:>3}. {line}", highlight=False)
+
+
+def _task_lines(project):
+    return [
+        f"Task: {escape(task['name'])}, {task['duration'] / 3600:,.2f} hours"
+        for task in project["tasks"].values()
+    ] + ["Add a task"]
+
+
+def _edit_invoice(details, project, can_edit_tasks):
     """Lets the user change details one at a time, until they're done."""
     fields = list(INVOICE_FIELDS)
-    numbers = [str(number) for number in range(1, len(fields) + 1)]
-
-    def check_number(value):
-        if value and value not in numbers:
-            raise click.ClickException(f"Type a number from 1 to {len(fields)}.")
-
-    console.print()
-    for number, field in enumerate(fields, start=1):
-        value = escape(str(details[field])) or "[dim]not set[/dim]"
-        console.print(
-            f"{number:>3}. {INVOICE_FIELDS[field][0]}: {value}", highlight=False
-        )
+    lines = [
+        f"{label}: {escape(str(details[field])) or '[dim]not set[/dim]'}"
+        for field, (label, _, _) in INVOICE_FIELDS.items()
+    ]
+    if can_edit_tasks:
+        lines += _task_lines(project)
+    _print_numbered(lines)
+    count = len(lines)
     hint(
-        "Changes are for this invoice only. To correct hours, cancel and use "
+        "Changes are for this invoice only."
+        if can_edit_tasks
+        else "Changes are for this invoice only. To correct hours, cancel and use "
         "`pytm task edit`."
     )
+
+    def check_number(value):
+        if value and value not in [str(number) for number in range(1, count + 1)]:
+            raise click.ClickException(f"Type a number from 1 to {count}.")
+
     while True:
         choice = prompt_value(
             None, "Number to change, or Enter to go back", check=check_number
         )
         if not choice:
             return
-        field = fields[int(choice) - 1]
+        position = int(choice) - 1
+        if position >= len(fields):
+            _edit_tasks(project, position - len(fields))
+            lines = _task_lines(project)
+            _print_numbered(lines, start=len(fields) + 1)
+            count = len(fields) + len(lines)
+            continue
+        field = fields[position]
         label, _, check = INVOICE_FIELDS[field]
         if details[field] and field != "hourly_rate":
             hint("Enter keeps the current value, - clears it.")
@@ -822,7 +920,7 @@ def _edit_invoice(details):
         details[field] = "" if answer == "-" else answer
 
 
-def _review_invoice(details, project):
+def _review_invoice(details, project, can_edit_tasks=False):
     """Shows the invoice until it's approved. Stops the command if it isn't."""
 
     def check_answer(value):
@@ -839,7 +937,7 @@ def _review_invoice(details, project):
         if answer.startswith("n"):
             say("No invoice was created.")
             raise click.exceptions.Exit(1)
-        _edit_invoice(details)
+        _edit_invoice(details, project, can_edit_tasks)
 
 
 def _remember(project_name, details, fields):
@@ -980,8 +1078,9 @@ def auto(project_name, force, non_interactive, **options):
     """
     Create an invoice from the time tracked on a project.
 
-    Only bills time that isn't on an earlier invoice of the project. Shows the invoice first, so you can check it and change any detail. Only
-    asks for your name, hourly rate and client if they aren't saved yet.
+    Only bills time that isn't on an earlier invoice of the project. Shows
+    the invoice first, so you can check it and change any detail. Only asks
+    for your name, hourly rate and client if they aren't saved yet.
     """
     data, state = load()
     project = data[find_project(data, state, project_name)]
@@ -1016,7 +1115,8 @@ def auto(project_name, force, non_interactive, **options):
     _record_invoice(project_name, project, details["invoice_number"], html_file)
     _remember(project_name, details, asked)
     if non_interactive:
-        _warn_about_missing_names(details)
+        _warn_about_logo(details)
+        _warn_about_missing_names(details, "`pytm config project PROJECT_NAME`")
     else:
         open_invoice(html_file)
 
@@ -1119,14 +1219,13 @@ def mark(project_name, until):
 )
 @invoice_options
 def manual(tasks, non_interactive, **options):
-    """Create an invoice by entering the tasks and hours yourself."""
-    project = {"created_at": f"{datetime.datetime.now()}"}
-    details = _invoice_defaults(project, "")
-    for field in INVOICE_FIELDS:
-        if field != "discount":
-            _ask_field(details, field, options[field], non_interactive)
+    """
+    Create an invoice by entering the tasks and hours yourself.
 
-    tasks_dict = dict()
+    Shows the invoice first, so you can check it and change any detail or
+    task. Tracked time isn't used, or marked as invoiced.
+    """
+    entered = []
     for i, entry in enumerate(tasks, start=1):
         parts = entry.split(":", 2)
         task_name = parts[0] or f"Task {i}"
@@ -1135,35 +1234,38 @@ def manual(tasks, non_interactive, **options):
             if len(parts) > 1 and parts[1]
             else 0.0
         )
-        description = parts[2] if len(parts) > 2 else "-"
-        tasks_dict[task_name] = {
-            "description": description,
-            "duration": hours * 3600,
-            "status": settings.FINISHED,
-        }
+        entered.append(_new_task(task_name, hours, *parts[2:]))
+
+    project = {"created_at": f"{datetime.datetime.now()}"}
+    details = _invoice_defaults(project, "")
+    unsaved = questions = []
     if not non_interactive:
-        number = 1
-        while Confirm.ask("Add a task?", default=True):
-            task_name = Prompt.ask("Task name", default=f"Task {number}")
-            if task_name.startswith("Task"):
-                number += 1
-            description = Prompt.ask("Task description", default="-")
-            hours = prompt_value(
-                None,
-                "Hours worked, like 2.5",
-                "0",
-                check=lambda value: parse_amount(value, "Hours"),
-            )
-            tasks_dict[task_name] = {
-                "description": description,
-                "duration": parse_amount(hours, "Hours") * 3600,
-                "status": settings.FINISHED,
-            }
-    project["tasks"] = tasks_dict
-    _ask_field(details, "discount", options["discount"], non_interactive)
+        unsaved = [
+            field
+            for field in ("user_name", "hourly_rate")
+            if options[field] is None and _is_missing(details, field)
+        ]
+        questions = [*unsaved, "client_name", "project_title"]
+    for field in INVOICE_FIELDS:
+        _ask_field(
+            details, field, options[field], non_interactive=field not in questions
+        )
+
+    if not non_interactive and not entered:
+        another = True
+        while another:
+            added = _ask_task(len(entered) + 1)
+            entered += [added] if added else []
+            another = Confirm.ask("Add another task?", default=False)
+    project["tasks"] = _task_list(entered)
+    if not non_interactive:
+        _review_invoice(details, project, can_edit_tasks=True)
     html_file = _create_invoice(details, project)
-    _warn_about_missing_names(details)
-    if not non_interactive:
+    _remember(None, details, unsaved)
+    if non_interactive:
+        _warn_about_logo(details)
+        _warn_about_missing_names(details, "`--client-name`")
+    else:
         open_invoice(html_file)
 
 

@@ -176,8 +176,17 @@ Invoices
 
     pytm invoice manual
 
+  This also shows the invoice first. Answer ``e`` to change any detail, or to
+  change, add or remove a task. It doesn't use the time you tracked, or mark it
+  as invoiced.
+
 Invoices are HTML files saved in ``~/.pytm/invoices``. A new invoice never
-overwrites an earlier one.
+overwrites an earlier one. The file has everything in it, including your logo, so
+you can send it to a client as it is, or print it to a PDF from your browser.
+
+The logo can be a PNG, JPEG, SVG, GIF or WebP image::
+
+    pytm config invoice --logo ~/Pictures/logo.png
 
 To use these commands in a script, add ``--non-interactive`` and pass the
 values as options. Anything you leave out uses your saved or default value::

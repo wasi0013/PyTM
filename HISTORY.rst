@@ -121,6 +121,27 @@ History
 * added tests for invoice handler.
 * updated make command to update README coverage percentage while testing.
 
+0.0.21 (unreleased)
+-------------------
+
+* **Invoices are complete in themselves.** The logo and the styling are now in
+  the invoice file. A client used to see a broken image in place of your logo,
+  and an unstyled page without internet. They look the same as before. Invoices
+  you already created don't change.
+* an invoice without a logo no longer shows a broken image. If your saved logo
+  is missing or isn't an image, PyTM says so and leaves it out.
+* the logo can be a PNG, JPEG, SVG, GIF or WebP image. Other files are refused.
+* `invoice manual` shows the invoice before creating it, to approve, edit or
+  cancel, like `invoice auto`. You can also change, add and remove tasks there.
+* `invoice manual` only asks for the client's name, the project title and the
+  tasks, and for your name and hourly rate if they aren't saved. It used to ask
+  for 18 details; you can still change the others in the review. Hours can also
+  be typed as `1h30m` or `1:30`.
+* `invoice manual` keeps tasks with the same name. Only the last one used to be
+  on the invoice, so the others weren't billed.
+* `invoice manual` shows task names the way you typed them. "SEO audit" used to
+  become "Seo Audit".
+
 0.0.20 (2026-12-13)
 -------------------
 
