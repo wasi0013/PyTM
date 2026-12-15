@@ -17,6 +17,19 @@ def _backup_config(state):
     return state.setdefault("config", {}).setdefault("backup", {})
 
 
+def _save_backup_config(change):
+    """
+    Applies `change` to the backup settings as one locked update, so a
+    shell hook saving the state at the same moment isn't undone.
+    """
+
+    def save(state):
+        change(_backup_config(state))
+        return state
+
+    data_handler.update(save, settings.state_filepath)
+
+
 @click.group(cls=Group)
 def backup():
     """
@@ -40,9 +53,7 @@ def enable():
     repo_root = _repo_root()
     if not backup_handler.init_repo(repo_root):
         raise click.ClickException(f"Failed to initialize a git repo at {repo_root}.")
-    state = data_handler.load_data(settings.state_filepath)
-    _backup_config(state)["enabled"] = True
-    data_handler.save_data(state, settings.state_filepath)
+    _save_backup_config(lambda cfg: cfg.update(enabled=True))
     console.print(
         f"[green]Backup enabled.[/green] {escape(repo_root)} is now a git repo; "
         "every write is committed automatically."
@@ -60,9 +71,7 @@ def disable():
     # Flush anything pending while backup is still enabled, so turning it
     # off doesn't leave the most recent write uncommitted.
     backup_handler.commit_all(repo_root, "PyTM backup: flush before disabling")
-    state = data_handler.load_data(settings.state_filepath)
-    _backup_config(state)["enabled"] = False
-    data_handler.save_data(state, settings.state_filepath)
+    _save_backup_config(lambda cfg: cfg.update(enabled=False))
     # The save above triggers no auto-commit (enabled is now False), so
     # the disable itself is recorded explicitly here instead.
     backup_handler.commit_all(repo_root, "PyTM backup: disabled")
@@ -160,9 +169,7 @@ def remote_set(url, name):
         )
     if not backup_handler.set_remote(repo_root, url, name):
         raise click.ClickException("Failed to configure remote.")
-    state = data_handler.load_data(settings.state_filepath)
-    _backup_config(state)["remote_name"] = name
-    data_handler.save_data(state, settings.state_filepath)
+    _save_backup_config(lambda cfg: cfg.update(remote_name=name))
     console.print(
         f"[green]Remote '{escape(name)}' set to {escape(url)}.[/green] "
         "Run `pytm backup push` to push."
@@ -178,11 +185,12 @@ def remote_remove(name):
     if not backup_handler.get_remote_url(repo_root, name):
         fail(f"Remote '{name}' doesn't exist.")
     backup_handler.remove_remote(repo_root, name)
-    state = data_handler.load_data(settings.state_filepath)
-    cfg = _backup_config(state)
-    if cfg.get("remote_name") == name:
-        cfg["remote_name"] = None
-    data_handler.save_data(state, settings.state_filepath)
+
+    def forget_remote(cfg):
+        if cfg.get("remote_name") == name:
+            cfg["remote_name"] = None
+
+    _save_backup_config(forget_remote)
     console.print(f"[yellow]Remote '{escape(name)}' removed.[/yellow]")
 
 

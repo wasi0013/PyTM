@@ -73,22 +73,32 @@ def link(project_name, path):
     Creates the project if it doesn't exist yet.
     """
     target = hook_handler.normalize(path or os.getcwd())
-    data = data_handler.load_data()
-    if project_name not in data:
-        # Not started: linking a directory doesn't track anything yet.
-        data_handler.update(
-            lambda data: project_handler.pause(
+    created = []
+
+    def create_if_missing(data):
+        # Checked under the lock: a project another terminal has just
+        # started must not be paused here.
+        if project_name not in data:
+            # Not started: linking a directory doesn't track anything yet.
+            project_handler.pause(
                 project_handler.create(data, project_name), project_name
             )
-        )
+            created.append(project_name)
+        return data
+
+    data_handler.update(create_if_missing)
+    if created:
         say(f"Created project: [blue]{escape(project_name)}[/blue].")
-    state = data_handler.load_data(settings.state_filepath)
-    links = state.setdefault("hooks", {}).setdefault("links", {})
-    links[target] = project_name
-    data_handler.save_data(state, settings.state_filepath)
+
+    def add_link(state):
+        state.setdefault("hooks", {}).setdefault("links", {})[target] = project_name
+        return state
+
+    data_handler.update(add_link, settings.state_filepath)
     console.print(
         f"Linked [blue]{escape(target)}[/blue] to [bold blue]{escape(project_name)}[/bold blue]."
     )
+    data = data_handler.load_data()
     if project_handler.is_closed(data, project_name):
         console.print(
             f"[yellow]{escape(project_name)} is {project_handler.status(data, project_name)}, "
@@ -106,14 +116,19 @@ def link(project_name, path):
 def unlink(path):
     """Remove a directory's link."""
     target = hook_handler.normalize(path or os.getcwd())
-    state = data_handler.load_data(settings.state_filepath)
-    links = state.get("hooks", {}).get("links", {})
-    if target in links:
-        del links[target]
-        data_handler.save_data(state, settings.state_filepath)
-        console.print(f"Unlinked [blue]{escape(target)}[/blue].")
-    else:
+    removed = []
+
+    def remove_link(state):
+        links = state.get("hooks", {}).get("links", {})
+        if target in links:
+            del links[target]
+            removed.append(target)
+        return state
+
+    data_handler.update(remove_link, settings.state_filepath)
+    if not removed:
         fail(f"{target} isn't linked.", "See the links with `pytm hook list`.")
+    console.print(f"Unlinked [blue]{escape(target)}[/blue].")
 
 
 @hook.command(name="list")
@@ -151,7 +166,8 @@ def resolve(do_apply, path):
     Show which project and task a directory would track.
 
     With --apply, switch to them. That is what the shell hook runs when you
-    change directory or branch, so it stays silent and always exits with 0.
+    change directory or branch, so it stays silent and exits with 0, unless
+    your data was saved by a newer PyTM.
     """
     try:
         cwd = hook_handler.normalize(path or os.getcwd())

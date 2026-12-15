@@ -207,6 +207,15 @@ class MainGroup(Group):
         "Extras": ["hook", "backup"],
     }
 
+    def invoke(self, ctx):
+        try:
+            return super().invoke(ctx)
+        except data_handler.NewerDataError as error:
+            raise click.ClickException(
+                f"{error}\nUpgrade PyTM to use this data, for example with "
+                "`uv tool upgrade python-pytm`."
+            ) from error
+
 
 @click.group(
     cls=MainGroup,
@@ -241,6 +250,18 @@ def cli():
       pytm status
       pytm stop
     """
+    # Refuse a newer data format before any command runs, including the
+    # ones that only read settings: none of them should half-work. Checked
+    # before a missing file is created next to it. Any other problem with a
+    # file is left to the commands, as before: some don't need the file,
+    # and the shell hook must stay silent.
+    for path in (settings.data_filepath, settings.state_filepath):
+        try:
+            data_handler.load_data(path)
+        except data_handler.NewerDataError:
+            raise
+        except Exception:
+            pass
     init_data_store()
 
 

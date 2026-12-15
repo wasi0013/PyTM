@@ -6,6 +6,41 @@ from filelock import FileLock
 
 from PyTM import settings
 
+# The newest data format this version can read. Format 1, the original,
+# has no "version" key: its top-level keys are project names.
+DATA_VERSION = 1
+
+
+class NewerDataError(Exception):
+    """
+    A data file was saved by a newer PyTM, in a format this version would
+    misread. Raised before anything is changed.
+    """
+
+    def __init__(self, path, version):
+        self.path = str(path)
+        self.version = version
+        super().__init__(
+            f"{self.path} was saved by a newer version of PyTM (data format "
+            f"{version}), which this version can't read. Nothing was changed."
+        )
+
+
+def check_version(data, path):
+    """
+    Raises `NewerDataError` if `data` says it is in a format newer than
+    `DATA_VERSION`. In format 1 a project may be called "version", but its
+    value is then a dict, never a number.
+    """
+    version = data.get("version") if isinstance(data, dict) else None
+    if (
+        isinstance(version, int)
+        and not isinstance(version, bool)
+        and version > DATA_VERSION
+    ):
+        raise NewerDataError(path, version)
+    return data
+
 
 def _default_path(path):
     """
@@ -76,14 +111,17 @@ def init_data(path=None, data=None):
 
 def load_data(path=None):
     """
-    Loads the data from the given path.
+    Loads the data from the given path. Raises `NewerDataError` for a
+    file in a format this version doesn't know, so that no command can
+    read it wrongly or save over it.
     """
     path = _default_path(path)
     try:
         with open(path, "r") as f:
-            return json.load(f)
+            data = json.load(f)
     except FileNotFoundError:
         return {}
+    return check_version(data, path)
 
 
 def save_data(data, path=None):

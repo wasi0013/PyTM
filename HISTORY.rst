@@ -141,6 +141,14 @@ History
   on the invoice, so the others weren't billed.
 * `invoice manual` shows task names the way you typed them. "SEO audit" used to
   become "Seo Audit".
+* **Ready for the next data format.** A future version of PyTM will store your
+  data differently. If you go back to this version or an older one afterwards,
+  this version refuses that data instead of misreading it or saving over it, and
+  tells you to upgrade.
+* `hook link`, `hook unlink` and the `backup` commands that change settings no
+  longer undo a change saved at the same moment by another terminal or by the
+  shell hook, such as the task it just switched to. `hook link` also no longer
+  pauses a project that another terminal started while it ran.
 * for contributors: releases are only uploaded to PyPI if the tests pass, and
   the contributing guide, `make` commands and tox checks work again.
 

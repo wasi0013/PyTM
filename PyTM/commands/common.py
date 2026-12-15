@@ -148,10 +148,27 @@ def confirm(message, yes):
         click.confirm(message, abort=True)
 
 
+def _quietly(complete):
+    """
+    Completion runs before any command, so a data file it can't read means
+    no suggestions rather than a traceback in the middle of typing.
+    """
+
+    def wrapper(ctx, param, incomplete):
+        try:
+            return complete(ctx, param, incomplete)
+        except data_handler.NewerDataError:
+            return []
+
+    return wrapper
+
+
+@_quietly
 def complete_project(ctx, param, incomplete):
     return [name for name in data_handler.load_data() if name.startswith(incomplete)]
 
 
+@_quietly
 def complete_task(ctx, param, incomplete):
     data, state = load()
     project_name = ctx.params.get("project_name") or state.get(settings.CURRENT_PROJECT)
@@ -159,6 +176,7 @@ def complete_task(ctx, param, incomplete):
     return [name for name in tasks if name.startswith(incomplete)]
 
 
+@_quietly
 def complete_removal(ctx, param, incomplete):
     """For `task remove [PROJECT_NAME] TASK_NAME`."""
     names = ctx.params.get("names") or ()
