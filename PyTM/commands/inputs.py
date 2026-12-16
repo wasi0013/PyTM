@@ -8,7 +8,7 @@ from rich.markup import escape
 from rich.prompt import Confirm, Prompt
 
 from PyTM.console import console
-from PyTM.core import invoice_handler
+from PyTM.core import invoice_handler, money
 from PyTM.core.durations import parse_hours
 
 LOGO_TYPES = "PNG, JPEG, SVG, GIF or WebP"
@@ -69,10 +69,63 @@ def parse_amount(value, label):
 def parse_hourly_rate(value):
     if not str(value).strip():
         raise click.ClickException(
-            "No hourly rate set. Pass --hourly-rate, or save a default with "
-            "`pytm config user`."
+            "No hourly rate set. Pass --hourly-rate, or save one with "
+            "`pytm config user` or `pytm config project PROJECT_NAME`."
         )
     return parse_amount(value, "Hourly rate")
+
+
+def parse_currency(value):
+    """The currency code, in capitals."""
+    try:
+        return money.currency(value)
+    except ValueError as error:
+        raise click.ClickException(str(error))
+
+
+def parse_tax_percent(value):
+    """A percentage from 0 to 100, or nothing for no tax."""
+    if not str(value).strip():
+        return ""
+    try:
+        percent = money.amount(value)
+    except ValueError:
+        percent = None
+    if percent is None or not 0 <= percent <= 100:
+        raise click.ClickException(
+            f"Tax percent must be a number from 0 to 100; got '{value}'."
+        )
+    return money.percent(percent)
+
+
+def parse_project_tax_percent(value):
+    """Like `parse_tax_percent`, and `none` for a project without tax."""
+    if str(value).strip().lower() == "none":
+        return "none"
+    return parse_tax_percent(value)
+
+
+def parse_payment_days(value):
+    """Days a client has to pay, or nothing for no due date."""
+    text = str(value).strip()
+    if not text:
+        return ""
+    if not text.isdigit():
+        raise click.ClickException(
+            f"Days to pay must be a whole number, 0 or higher; got '{value}'."
+        )
+    return str(int(text))
+
+
+def parse_due_date(value):
+    if not str(value).strip():
+        return ""
+    try:
+        return datetime.date.fromisoformat(str(value).strip()).isoformat()
+    except ValueError:
+        raise click.ClickException(
+            f"Due date must look like YYYY-MM-DD, got '{value}'."
+        )
 
 
 def check_default_hourly_rate(value):

@@ -14,10 +14,19 @@ from PyTM.commands.inputs import (
     check_default_hourly_rate,
     check_logo_file,
     confirm_value,
+    parse_currency,
+    parse_payment_days,
+    parse_project_tax_percent,
+    parse_tax_percent,
     prompt_value,
 )
 from PyTM.console import console, fail, hint, say
-from PyTM.core import data_handler
+from PyTM.core import data_handler, invoice_handler, money
+from PyTM.core.durations import format_duration
+
+TAX_LABEL_HELP = "Name of the tax on your invoices, like VAT or GST."
+TAX_PERCENT_HELP = "Tax in percent, added after the discount. Empty for no tax."
+PAYMENT_DAYS_HELP = "Days clients have to pay. Empty for no due date."
 
 
 def saved_config(section):
@@ -31,6 +40,36 @@ def any_given(*options):
 
 def changed(before, answers):
     return {k: v for k, v in answers.items() if k not in before or before[k] != v}
+
+
+def user_currency(user=None):
+    user = saved_config("user") if user is None else user
+    return user.get("currency") or money.DEFAULT_CURRENCY
+
+
+def _say_unbilled(data, project_names, user):
+    """
+    After a rate or currency changed: the time not invoiced yet is billed
+    with the new one, and there's no history of rates.
+    """
+    seconds = sum(
+        seconds
+        for project_name in project_names
+        for name, seconds in invoice_handler.billable_seconds(
+            data[project_name]
+        ).items()
+        if seconds > 0
+        and data[project_name]["tasks"][name]["status"] != settings.ABORTED
+    )
+    if seconds < 36:  # rounds to 0.00 hours
+        return
+    terms = invoice_handler.terms(user, data[project_names[0]].get("meta", {}))
+    rate = terms["hourly_rate"] or "no rate"
+    say(
+        f"[yellow]{format_duration(seconds)} not invoiced yet will be billed at "
+        f"{escape(rate)} {terms['currency']} an hour.[/yellow]"
+    )
+    hint("To bill it at the old rate, change the rate back and invoice it first.")
 
 
 def save_config(section, before, answers):
@@ -63,6 +102,7 @@ def config():
 def show_config():
     """Show your saved details and invoice texts."""
     defaults = {
+        "currency": money.DEFAULT_CURRENCY,
         "week_start": settings.DEFAULT_WEEK_START,
         "title": settings.DEFAULT_INVOICE_TITLE,
         "invoice_number": settings.DEFAULT_INVOICE_NUMBER,
@@ -76,7 +116,11 @@ def show_config():
                 "phone": "Phone",
                 "address": "Address",
                 "website": "Website",
-                "hourly_rate": "Hourly rate in USD",
+                "currency": "Currency",
+                "hourly_rate": f"Hourly rate in {user_currency()}",
+                "tax_label": "Tax name",
+                "tax_percent": "Tax percent",
+                "payment_days": "Days to pay",
                 "week_start": "First day of the week",
             },
         ),
@@ -105,8 +149,19 @@ def show_config():
 @click.option("--address", default=None, help="Your address.")
 @click.option("--website", default=None, help="Your website.")
 @click.option(
-    "--hourly-rate", "hourly_rate", default=None, help="Your hourly rate in USD."
+    "--hourly-rate",
+    "hourly_rate",
+    default=None,
+    help="Your hourly rate, in your currency.",
 )
+@click.option(
+    "--currency",
+    default=None,
+    help="Your currency, like USD or EUR. Default: USD. Goes with your hourly rate.",
+)
+@click.option("--tax-label", "tax_label", default=None, help=TAX_LABEL_HELP)
+@click.option("--tax-percent", "tax_percent", default=None, help=TAX_PERCENT_HELP)
+@click.option("--payment-days", "payment_days", default=None, help=PAYMENT_DAYS_HELP)
 @click.option(
     "--week-start",
     "week_start",
@@ -121,11 +176,37 @@ def show_config():
     help="Never prompt; keep the saved value of anything not passed.",
 )
 def user(
-    name, email, phone, address, website, hourly_rate, week_start, non_interactive
+    name,
+    email,
+    phone,
+    address,
+    website,
+    hourly_rate,
+    currency,
+    tax_label,
+    tax_percent,
+    payment_days,
+    week_start,
+    non_interactive,
 ):
-    """Save your own details, shown on invoices."""
+    """
+    Save your own details, shown on invoices, and how you bill.
+
+    Your hourly rate, currency, tax and days to pay are used for every
+    project that doesn't have its own, set with `pytm config project`.
+    """
     non_interactive = non_interactive or any_given(
-        name, email, phone, address, website, hourly_rate, week_start
+        name,
+        email,
+        phone,
+        address,
+        website,
+        hourly_rate,
+        currency,
+        tax_label,
+        tax_percent,
+        payment_days,
+        week_start,
     )
     current_user = saved_config("user")
     answers = {}
@@ -144,12 +225,56 @@ def user(
     answers["website"] = prompt_value(
         website, "Website", current_user.get("website", ""), non_interactive
     )
+    answers["currency"] = parse_currency(
+        prompt_value(
+            currency,
+            "Currency",
+            user_currency(current_user),
+            non_interactive,
+            check=parse_currency,
+        )
+    )
+    saved_rate = str(current_user.get("hourly_rate") or "").strip()
+    if (
+        non_interactive
+        and hourly_rate is None
+        and saved_rate
+        and answers["currency"] != user_currency(current_user)
+    ):
+        fail(
+            f"Your hourly rate {saved_rate} is in {user_currency(current_user)}.",
+            f"Pass --hourly-rate too, in {answers['currency']}.",
+        )
     answers["hourly_rate"] = prompt_value(
         hourly_rate,
-        "Hourly rate in USD",
+        f"Hourly rate in {answers['currency']}",
         current_user.get("hourly_rate", ""),
         non_interactive,
         check=check_default_hourly_rate,
+    )
+    answers["tax_label"] = prompt_value(
+        tax_label,
+        "Tax name, like VAT",
+        current_user.get("tax_label", ""),
+        non_interactive,
+    )
+    answers["tax_percent"] = parse_tax_percent(
+        prompt_value(
+            tax_percent,
+            "Tax percent, empty for no tax",
+            current_user.get("tax_percent", ""),
+            non_interactive,
+            check=parse_tax_percent,
+        )
+    )
+    answers["payment_days"] = parse_payment_days(
+        prompt_value(
+            payment_days,
+            "Days to pay, empty for no due date",
+            current_user.get("payment_days", ""),
+            non_interactive,
+            check=parse_payment_days,
+        )
     )
     default_week_start = current_user.get("week_start", settings.DEFAULT_WEEK_START)
     if week_start is not None:
@@ -162,8 +287,25 @@ def user(
             choices=list(settings.WEEKDAYS),
             default=default_week_start,
         )
+    if "currency" not in current_user and answers["currency"] == money.DEFAULT_CURRENCY:
+        del answers["currency"]  # not chosen: stays the default
     save_config("user", current_user, answers)
     say("Saved your details.")
+    if any(
+        answers.get(key, current_user.get(key)) != current_user.get(key)
+        for key in ("hourly_rate", "currency")
+    ):
+        data = data_handler.load_data()
+        new_user = saved_config("user")
+        following = [
+            project_name
+            for project_name, project in data.items()
+            if not str(project.get("meta", {}).get("hourly_rate") or "").strip()
+            and invoice_handler.terms(new_user, project.get("meta", {}))["currency"]
+            == user_currency(new_user)
+        ]
+        if following:
+            _say_unbilled(data, following, new_user)
 
 
 @config.command("invoice")
@@ -249,6 +391,32 @@ def config_invoice(title, logo, foot_note, invoice_number, non_interactive):
     "--client-website", "client_website", default=None, help="Client website."
 )
 @click.option(
+    "--hourly-rate",
+    "hourly_rate",
+    default=None,
+    help="The project's own hourly rate. Empty to use yours.",
+)
+@click.option(
+    "--currency",
+    default=None,
+    help="The project's own currency. One other than yours needs its own rate.",
+)
+@click.option(
+    "--tax-label", "tax_label", default=None, help="Name of the project's tax."
+)
+@click.option(
+    "--tax-percent",
+    "tax_percent",
+    default=None,
+    help="The project's tax in percent. `none` for no tax, empty to use yours.",
+)
+@click.option(
+    "--payment-days",
+    "payment_days",
+    default=None,
+    help="Days this client has to pay. Empty to use yours.",
+)
+@click.option(
     "--non-interactive",
     is_flag=True,
     default=False,
@@ -263,11 +431,24 @@ def config_project(
     client_phone,
     client_address,
     client_website,
+    hourly_rate,
+    currency,
+    tax_label,
+    tax_percent,
+    payment_days,
     non_interactive,
 ):
-    """Save a project's title, client details and billable status."""
+    """
+    Save a project's title, client details, billable status, and how it's
+    billed.
+
+    The hourly rate, currency, tax and days to pay are only needed where they
+    differ from yours. A project's rate is in the project's currency.
+    """
     data, state = load()
     meta = data[find_project(data, state, project_name)].get("meta", {})
+    user = saved_config("user")
+    yours = user_currency(user)
     non_interactive = non_interactive or any_given(
         title,
         billable,
@@ -276,6 +457,11 @@ def config_project(
         client_phone,
         client_address,
         client_website,
+        hourly_rate,
+        currency,
+        tax_label,
+        tax_percent,
+        payment_days,
     )
     answers = {}
     answers["title"] = prompt_value(
@@ -306,6 +492,67 @@ def config_project(
         non_interactive,
     )
 
+    answers["currency"] = prompt_value(
+        currency,
+        f"Currency, empty for yours ({yours})",
+        meta.get("currency", ""),
+        non_interactive,
+        check=lambda value: not str(value).strip() or parse_currency(value),
+    )
+    if answers["currency"].strip():
+        answers["currency"] = parse_currency(answers["currency"])
+    billed_in = answers["currency"] or yours
+
+    def check_rate(value):
+        if not str(value).strip() and billed_in != yours:
+            raise click.ClickException(
+                f"A project billed in {billed_in} needs its own hourly rate, "
+                f"because yours is in {yours}."
+            )
+        check_default_hourly_rate(value)
+
+    answers["hourly_rate"] = prompt_value(
+        hourly_rate,
+        f"Hourly rate in {billed_in}"
+        + (", empty for yours" if billed_in == yours else ""),
+        meta.get("hourly_rate", ""),
+        non_interactive,
+        check=check_rate,
+    ).strip()
+    # A rate always goes with its currency, so that changing your own
+    # currency later can't change what the project's rate is in.
+    if answers["hourly_rate"]:
+        answers["currency"] = billed_in
+    elif answers["currency"] == yours:
+        answers["currency"] = ""
+    answers["tax_label"] = prompt_value(
+        tax_label,
+        "Tax name, empty for yours",
+        meta.get("tax_label", ""),
+        non_interactive,
+    )
+    answers["tax_percent"] = parse_project_tax_percent(
+        prompt_value(
+            tax_percent,
+            "Tax percent, `none` for no tax, empty for yours",
+            meta.get("tax_percent", ""),
+            non_interactive,
+            check=parse_project_tax_percent,
+        )
+    )
+    answers["payment_days"] = parse_payment_days(
+        prompt_value(
+            payment_days,
+            "Days to pay, empty for yours",
+            meta.get("payment_days", ""),
+            non_interactive,
+            check=parse_payment_days,
+        )
+    )
+    for key in ("currency", "hourly_rate", "tax_label", "tax_percent", "payment_days"):
+        if key not in meta and not answers[key]:
+            del answers[key]  # not set before, and still not
+
     def save_meta(data):
         # Removed or renamed while the prompts were open.
         if project_name not in data:
@@ -315,3 +562,8 @@ def config_project(
 
     data_handler.update(save_meta)
     say(f"Saved the details of project: [blue]{escape(project_name)}[/blue].")
+    if any(
+        answers.get(key, meta.get(key)) != meta.get(key)
+        for key in ("hourly_rate", "currency")
+    ):
+        _say_unbilled(data_handler.load_data(), [project_name], user)

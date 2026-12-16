@@ -121,6 +121,39 @@ History
 * added tests for invoice handler.
 * updated make command to update README coverage percentage while testing.
 
+0.0.22 (unreleased)
+-------------------
+
+* **Bill in any currency, with tax and a due date.** `pytm config user` takes
+  `--currency`, `--tax-label`, `--tax-percent` and `--payment-days`. Amounts
+  are shown like `357.00 EUR`; USD invoices look exactly as before. Yen and other
+  currencies without cents have no decimals.
+* **Rates per project.** `pytm config project PROJECT --hourly-rate 70`, and the
+  same options as above, for a client billed differently. A project in another
+  currency than yours needs its own rate, so 50 USD an hour never quietly
+  becomes 50 EUR.
+* tax is one percentage of the subtotal after the discount.
+* `pytm invoice auto PROJECT --until 2026-11-30` only bills the time tracked up
+  to the end of that day, so November can be billed on 3 December, and says how
+  much is left for a later invoice. `invoice mark --until` cuts the time at the
+  same point.
+* a `task edit` correction is dated on the day it was made, so `--until` can't
+  tell which side of the cut it belongs on. Both commands point such
+  corrections out, and `invoice auto --non-interactive` only goes ahead with
+  `--force`.
+* lines can be renamed in the `invoice auto` review, for this invoice only. A
+  task named after a git branch no longer has to show up as `Feature/Login Fix`.
+* `invoice auto` and `invoice manual` take `--currency`, `--tax-label`,
+  `--tax-percent` and `--due-date`. A currency other than the saved rate's
+  needs `--hourly-rate` too.
+* changing a rate or currency says how much time that isn't invoiced yet it
+  applies to.
+* discounts are rounded to the currency's smallest unit, like the fees. A
+  discount with more than two decimals used to make the total differ from what
+  the invoice showed by a cent.
+* if you set a currency and then go back to an older version, it shows your
+  rate with `$` again.
+
 0.0.21 (2026-12-16)
 -------------------
 

@@ -141,6 +141,28 @@ Invoices
 
     pytm config show
 
+* Bill in another currency, add a tax, and give clients a due date. These
+  apply to every project that doesn't have its own::
+
+    pytm config user --currency EUR --hourly-rate 60
+    pytm config user --tax-label VAT --tax-percent 19 --payment-days 14
+
+  Your hourly rate is in your currency. Amounts on invoices are shown with the
+  currency's code after them, like ``357.00 EUR``; USD invoices keep the ``$``.
+  Yen and other currencies without cents are shown without decimals.
+
+* Give a project its own rate, currency or tax, where they differ from
+  yours. A project billed in another currency needs its own rate, so that 60
+  EUR an hour never quietly becomes 60 GBP::
+
+    pytm config project PROJECT_NAME --hourly-rate 70
+    pytm config project PROJECT_NAME --currency GBP --hourly-rate 45
+    pytm config project PROJECT_NAME --tax-percent none
+
+  Tax is one percentage of the subtotal after the discount. Invoices with two
+  taxes, like Canada's GST and PST, aren't covered. Changing a rate applies to
+  all the time that isn't invoiced yet; PyTM says how much that is.
+
 * Create an invoice from the time tracked on a project::
 
     pytm invoice auto PROJECT_NAME
@@ -148,6 +170,14 @@ Invoices
   This shows the invoice first, with the hours and fee of every task and the
   total. Answer ``y`` to create it, ``e`` to change any detail, such as the
   discount, or ``n`` to cancel. Changes you make here are for this invoice only.
+  You can also rename its lines, for example when a task is named after a git
+  branch; the hours stay as they were tracked.
+
+* Bill a month after it ended. Only time tracked up to the end of that day is
+  on the invoice, and a session that passes midnight is cut there. The rest is
+  left for the next invoice::
+
+    pytm invoice auto PROJECT_NAME --until 2026-11-30
 
   If your name, hourly rate or the client's name isn't saved yet, you're asked
   for it once. A task that's still running is billed up to the moment the

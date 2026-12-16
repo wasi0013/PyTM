@@ -19,19 +19,22 @@ from PyTM.commands.common import (
     project_argument,
     yes_option,
 )
-from PyTM.commands.config import save_config
+from PyTM.commands.config import save_config, saved_config, user_currency
 from PyTM.commands.inputs import (
     LOGO_TYPES,
     check_logo,
     parse_amount,
+    parse_currency,
     parse_discount,
+    parse_due_date,
     parse_hourly_rate,
     parse_project_date,
     parse_task_hours,
+    parse_tax_percent,
     prompt_value,
 )
 from PyTM.console import console, fail, hint, say
-from PyTM.core import data_handler, digest_handler, invoice_handler, task_handler
+from PyTM.core import data_handler, invoice_handler, money, task_handler
 from PyTM.core.durations import format_duration
 
 
@@ -79,7 +82,8 @@ def invoice():
 
 
 # Everything on an invoice except its tasks: option, label in prompts, help
-# text, and what makes an answer valid.
+# text, and what makes an answer valid. `{currency}` in a label is the
+# invoice's currency.
 INVOICE_FIELDS = {
     "invoice_number": (
         "Invoice number",
@@ -101,8 +105,8 @@ INVOICE_FIELDS = {
     "user_address": ("Your address", "Your address.", None),
     "user_website": ("Your website", "Your website.", None),
     "hourly_rate": (
-        "Your hourly rate in USD",
-        "Your hourly rate in USD.",
+        "Your hourly rate in {currency}",
+        "Hourly rate, in the invoice's currency.",
         parse_hourly_rate,
     ),
     "client_name": ("Client name", "Client name.", None),
@@ -111,11 +115,30 @@ INVOICE_FIELDS = {
     "client_email": ("Client email", "Client email.", None),
     "client_website": ("Client website", "Client website.", None),
     "discount": (
-        "Discount in USD",
-        "Amount in USD to take off the total.",
+        "Discount in {currency}",
+        "Amount to take off the subtotal, before tax.",
         parse_discount,
     ),
+    "currency": (
+        "Currency",
+        "Currency, like USD or EUR. Pass --hourly-rate with it.",
+        parse_currency,
+    ),
+    "tax_label": ("Tax name", "Name of the tax, like VAT.", None),
+    "tax_percent": (
+        "Tax percent",
+        "Tax in percent, added after the discount.",
+        parse_tax_percent,
+    ),
+    "due_date": ("Due date (YYYY-MM-DD)", "When it has to be paid.", parse_due_date),
 }
+
+# Changed in the review only, never cleared.
+REQUIRED = ("hourly_rate", "project_date", "currency")
+
+
+def _label(field, details):
+    return INVOICE_FIELDS[field][0].format(currency=details["currency"])
 
 
 def invoice_options(command):
@@ -137,6 +160,11 @@ def _invoice_defaults(project, default_title):
     saved = data_handler.load_data(settings.state_filepath).get("config", {})
     texts, user = saved.get("invoice", {}), saved.get("user", {})
     meta = project.get("meta", {})
+    terms = invoice_handler.terms(user, meta)
+    due_date = ""
+    if terms["payment_days"]:
+        days = datetime.timedelta(days=int(terms["payment_days"]))
+        due_date = (datetime.date.today() + days).isoformat()
     details = {
         "invoice_number": texts.get("invoice_number", settings.DEFAULT_INVOICE_NUMBER),
         "title": texts.get("title") or settings.DEFAULT_INVOICE_TITLE,
@@ -144,8 +172,12 @@ def _invoice_defaults(project, default_title):
         "logo": texts.get("logo", ""),
         "project_title": meta.get("title") or default_title,
         "project_date": project["created_at"][:10],
-        "hourly_rate": user.get("hourly_rate", ""),
+        "hourly_rate": terms["hourly_rate"],
         "discount": "",
+        "currency": terms["currency"],
+        "tax_label": terms["tax_label"],
+        "tax_percent": terms["tax_percent"],
+        "due_date": due_date,
     }
     for key in ("name", "email", "phone", "address", "website"):
         details[f"user_{key}"] = user.get(key, "")
@@ -154,10 +186,46 @@ def _invoice_defaults(project, default_title):
 
 
 def _ask_field(details, field, value=None, non_interactive=False):
-    label, _, check = INVOICE_FIELDS[field]
+    check = INVOICE_FIELDS[field][2]
     if field == "logo" and value is None:
         check = None  # a saved logo that can't be used is left out, with a warning
-    details[field] = prompt_value(value, label, details[field], non_interactive, check)
+    details[field] = prompt_value(
+        value, _label(field, details), details[field], non_interactive, check
+    )
+    if field == "currency":
+        details[field] = parse_currency(details[field])
+
+
+def _ask_fields(details, options, asked):
+    """
+    Sets every field from its option, or asks for the ones in `asked`. The
+    currency goes first: the rate is asked for in it. A currency other than
+    the saved one needs a rate in it too.
+    """
+    saved_currency, saved_rate = details["currency"], details["hourly_rate"]
+    _ask_field(details, "currency", options["currency"], non_interactive=True)
+    if (
+        details["currency"] != saved_currency
+        and str(saved_rate).strip()
+        and options["hourly_rate"] is None
+    ):
+        fail(
+            f"The hourly rate {saved_rate} is in {saved_currency}.",
+            f"Pass --hourly-rate too, in {details['currency']}.",
+        )
+    for field in INVOICE_FIELDS:
+        if field != "currency":
+            _ask_field(
+                details, field, options[field], non_interactive=field not in asked
+            )
+
+
+def _invoice_terms(details):
+    return {
+        "currency": details["currency"],
+        "tax_label": details["tax_label"],
+        "tax_percent": parse_tax_percent(details["tax_percent"]),
+    }
 
 
 def _create_invoice(details, project):
@@ -181,6 +249,8 @@ def _create_invoice(details, project):
         {**part("user_"), "hourly_rate": details["hourly_rate"]},
         project,
         parse_discount(details["discount"]),
+        due_date=parse_due_date(details["due_date"]),
+        **_invoice_terms(details),
     )
     return save_invoice(html, details["title"], details["invoice_number"])
 
@@ -220,9 +290,19 @@ def _print_invoice(details, project):
         ]
         return ", ".join([escape(name) if name else "[yellow]no name[/yellow]"] + rest)
 
+    terms = _invoice_terms(details)
     figures = invoice_handler.calculate(
-        project, details["hourly_rate"], parse_discount(details["discount"])
+        project,
+        details["hourly_rate"],
+        parse_discount(details["discount"]),
+        terms["currency"],
+        terms["tax_percent"],
     )
+    currency, tax = terms["currency"], figures["tax"]
+
+    def priced(value):
+        return money.formatted(value, currency)
+
     console.print(f"\n[bold]Invoice {escape(str(details['invoice_number']))}[/bold]")
     console.print(f"From:    {party('user')}", highlight=False)
     console.print(f"Bill to: {party('client')}", highlight=False)
@@ -230,8 +310,15 @@ def _print_invoice(details, project):
         f"Project: {escape(details['project_title'])} ({details['project_date']})",
         highlight=False,
     )
+    if details["due_date"]:
+        console.print(f"Due:     {escape(details['due_date'])}", highlight=False)
+    tax_name = ""
+    if tax:
+        tax_name = (
+            f"{details['tax_label'] or 'Tax'} ({money.percent(tax['percent'])}%)\n"
+        )
     table = Table(show_footer=True)
-    table.add_column("Task", footer="Subtotal\nDiscount\nTotal")
+    table.add_column("Task", footer=f"Subtotal\nDiscount\n{escape(tax_name)}Total")
     described = any(row["description"].strip(" -") for row in figures["rows"])
     if described:
         table.add_column("Description")
@@ -240,11 +327,17 @@ def _print_invoice(details, project):
         justify="right",
         footer=f"{sum(r['hours'] for r in figures['rows']):,.2f}",
     )
+    rate = (
+        f"{figures['hourly_rate']:,.2f}"
+        if currency == "USD"
+        else money.formatted(figures["hourly_rate"], currency)
+    )
     table.add_column(
-        f"Fee at {figures['hourly_rate']:,.2f} USD/h",
+        f"Fee at {rate} {currency}/h",
         justify="right",
-        footer=f"{figures['subtotal']:,.2f}\n{figures['discount']:,.2f}\n"
-        f"{figures['total']:,.2f}",
+        footer=f"{priced(figures['subtotal'])}\n{priced(figures['discount'])}\n"
+        + (f"{priced(tax['amount'])}\n" if tax else "")
+        + f"{priced(figures['total'])}",
     )
     for row in figures["rows"]:
         style = None if row["hours"] else "yellow"
@@ -252,7 +345,7 @@ def _print_invoice(details, project):
             escape(row["name"]),
             *([escape(row["description"])] if described else []),
             f"{row['hours']:,.2f}",
-            f"{row['fee']:,.2f}",
+            priced(row["fee"]),
             style=style,
         )
     console.print(table)
@@ -332,15 +425,59 @@ def _task_lines(project):
     ] + ["Add a task"]
 
 
+def _billed_lines(project):
+    """`(key, task)` of each line on an invoice from tracked time."""
+    return [
+        (key, task)
+        for key, task in project["tasks"].items()
+        if task["status"] != settings.ABORTED
+    ]
+
+
+def _line_name(key, task):
+    return str(task["name"]) if "name" in task else invoice_handler.display_name(key)
+
+
+def _line_lines(project):
+    return [
+        f"Line: {escape(_line_name(key, task))}" for key, task in _billed_lines(project)
+    ]
+
+
+def _rename_line(project, position):
+    """
+    Changes what a line of tracked time is called on this invoice. Its hours
+    stay as they were tracked, and the task keeps its name.
+    """
+    key, task = _billed_lines(project)[position]
+
+    def check_name(value):
+        if not str(value).strip():
+            raise click.ClickException("The name can't be empty.")
+
+    task["name"] = prompt_value(
+        None, "Name on the invoice", _line_name(key, task), check=check_name
+    )
+    task["description"] = prompt_value(
+        None, "Description", task.get("description", "-")
+    )
+
+
 def _edit_invoice(details, project, can_edit_tasks):
     """Lets the user change details one at a time, until they're done."""
     fields = list(INVOICE_FIELDS)
-    lines = [
-        f"{label}: {escape(str(details[field])) or '[dim]not set[/dim]'}"
-        for field, (label, _, _) in INVOICE_FIELDS.items()
-    ]
-    if can_edit_tasks:
-        lines += _task_lines(project)
+
+    def field_lines():
+        return [
+            f"{_label(field, details)}: "
+            f"{escape(str(details[field])) or '[dim]not set[/dim]'}"
+            for field in fields
+        ]
+
+    def task_lines():
+        return _task_lines(project) if can_edit_tasks else _line_lines(project)
+
+    lines = field_lines() + task_lines()
     _print_numbered(lines)
     count = len(lines)
     hint(
@@ -362,24 +499,37 @@ def _edit_invoice(details, project, can_edit_tasks):
             return
         position = int(choice) - 1
         if position >= len(fields):
-            _edit_tasks(project, position - len(fields))
-            lines = _task_lines(project)
+            if can_edit_tasks:
+                _edit_tasks(project, position - len(fields))
+            else:
+                _rename_line(project, position - len(fields))
+            lines = task_lines()
             _print_numbered(lines, start=len(fields) + 1)
             count = len(fields) + len(lines)
             continue
         field = fields[position]
-        label, _, check = INVOICE_FIELDS[field]
-        if details[field] and field != "hourly_rate":
+        check = INVOICE_FIELDS[field][2]
+        if details[field] and field not in REQUIRED:
             hint("Enter keeps the current value, - clears it.")
 
         def check_change(value, check=check, field=field):
             if check and value != "-":
                 check(value)
-            elif value == "-" and field in ("hourly_rate", "project_date"):
+            elif value == "-" and field in REQUIRED:
                 raise click.ClickException("This can't be empty.")
 
-        answer = prompt_value(None, label, details[field], check=check_change)
+        before = details[field]
+        answer = prompt_value(
+            None, _label(field, details), details[field], check=check_change
+        )
         details[field] = "" if answer == "-" else answer
+        if field == "currency":
+            details[field] = parse_currency(answer)
+            if details[field] != before:
+                say(
+                    f"[yellow]The hourly rate, {escape(str(details['hourly_rate']))}, "
+                    f"is now in {details[field]}. Check it.[/yellow]"
+                )
 
 
 def _review_invoice(details, project, can_edit_tasks=False):
@@ -412,19 +562,40 @@ def _remember(project_name, details, fields):
         for field in fields
         if field != "client_name" and str(details[field]).strip()
     }
-    client_name = details["client_name"] if "client_name" in fields else ""
+    meta = {}
+    if "client_name" in fields and details["client_name"].strip():
+        meta["client_name"] = details["client_name"]
+    if "hourly_rate" in user:
+        saved_meta = (
+            data_handler.load_data().get(project_name, {}).get("meta", {})
+            if project_name
+            else {}
+        )
+        usual = invoice_handler.terms(saved_config("user"), saved_meta)["currency"]
+        if details["currency"] != usual:
+            # The currency was changed for this invoice only.
+            user.pop("hourly_rate")
+            fields = [field for field in fields if field != "hourly_rate"]
+            say(
+                f"The hourly rate in {details['currency']} isn't saved, because "
+                "this invoice's currency is for this invoice only."
+            )
+        elif usual != user_currency():
+            # A rate in another currency than yours belongs to the project,
+            # so it isn't used for your other projects.
+            meta.update(hourly_rate=user.pop("hourly_rate"), currency=usual)
     if user:
         save_config("user", {}, user)
-    if client_name.strip():
+    if meta:
 
-        def save_client(data):
+        def save_meta(data):
             if project_name in data:
-                data[project_name].setdefault("meta", {})["client_name"] = client_name
+                data[project_name].setdefault("meta", {}).update(meta)
             return data
 
-        data_handler.update(save_client)
+        data_handler.update(save_meta)
     saved = [
-        INVOICE_FIELDS[field][0].replace("Your", "your").replace("Client", "client")
+        _label(field, details).replace("Your", "your").replace("Client", "client")
         for field in fields
         if str(details[field]).strip()
     ]
@@ -440,6 +611,40 @@ def _is_missing(details, field):
     except click.ClickException:
         details[field] = ""  # an unusable rate, saved by an older version
     return not str(details[field]).strip()
+
+
+def _say_corrections_after(project, until):
+    """
+    Says which corrections `--until` can't place, and returns whether there
+    were any.
+    """
+    found = invoice_handler.corrections_after(project, until)
+    for task_name, day, seconds in found:
+        say(
+            f"[yellow]{escape(task_name)} was corrected by {format_duration(seconds)} "
+            f"on {day}, after {until}. Which day that correction is for isn't "
+            f"known, so check the hours of {escape(task_name)}.[/yellow]"
+        )
+    return bool(found)
+
+
+def _say_held_back(stored_project, project, until):
+    """Says how much tracked time `--until` leaves for a later invoice."""
+    unbilled = sum(
+        max(seconds, 0)
+        for name, seconds in invoice_handler.billable_seconds(stored_project).items()
+        if stored_project["tasks"][name]["status"] != settings.ABORTED
+    )
+    billed = sum(
+        task["duration"]
+        for task in project["tasks"].values()
+        if task["status"] != settings.ABORTED
+    )
+    if unbilled - billed >= 36:  # 0.01 hours
+        say(
+            f"Left for a later invoice: {format_duration(unbilled - billed)} tracked "
+            f"after {until}."
+        )
 
 
 def _invoice_label(entry):
@@ -530,20 +735,30 @@ def _record_invoice(project_name, project, number, html_file):
 @invoice.command()
 @project_argument()
 @click.option(
+    "--until",
+    type=click.DateTime(["%Y-%m-%d"]),
+    metavar="YYYY-MM-DD",
+    help="Only bill time tracked up to and including this day.",
+)
+@click.option(
     "--force",
     is_flag=True,
     default=False,
-    help="Create the invoice even if the project is marked as not billable.",
+    help="Create the invoice even if the project is marked as not billable, or "
+    "with --until, if a correction can't be placed before or after that day.",
 )
 @invoice_options
-def auto(project_name, force, non_interactive, **options):
+def auto(project_name, until, force, non_interactive, **options):
     """
     Create an invoice from the time tracked on a project.
 
-    Only bills time that isn't on an earlier invoice of the project. Shows
-    the invoice first, so you can check it and change any detail. Only asks
-    for your name, hourly rate and client if they aren't saved yet.
+    Only bills time that isn't on an earlier invoice of the project, and with
+    --until, only time up to that day: billing November on 3 December leaves
+    December's time for the next invoice. Shows the invoice first, so you can
+    check it, change any detail and rename its lines. Only asks for your name,
+    hourly rate and client if they aren't saved yet.
     """
+    until = until.date() if until else None
     data, state = load()
     project = data[find_project(data, state, project_name)]
     if not force and not project.get("meta", {}).get("billable", True):
@@ -552,14 +767,27 @@ def auto(project_name, force, non_interactive, **options):
             "Pass --force to invoice it anyway, or run "
             f"`pytm config project {project_name} --billable`.",
         )
-    for running_project, task_name, _ in task_handler.running_tasks(data):
-        if running_project == project_name:
-            say(
-                f"[yellow]Task '{escape(task_name)}' is still running; "
-                "it's billed up to this moment.[/yellow]"
-            )
-    stored_project, project = project, invoice_handler.billable(project)
+    if until is None or until >= datetime.date.today():
+        for running_project, task_name, _ in task_handler.running_tasks(data):
+            if running_project == project_name:
+                say(
+                    f"[yellow]Task '{escape(task_name)}' is still running; "
+                    "it's billed up to this moment.[/yellow]"
+                )
+    stored_project, project = project, invoice_handler.billable(project, until)
     details = _invoice_defaults(project, project_name)
+    if until and all(
+        task["status"] == settings.ABORTED for task in project["tasks"].values()
+    ):
+        fail(f"Project '{project_name}' has no time to invoice up to {until}.")
+    if until:
+        _say_held_back(stored_project, project, until)
+        corrected = _say_corrections_after(stored_project, until)
+        if corrected and non_interactive and not force:
+            fail(
+                "No invoice was created.",
+                "Check those hours, then pass --force to create it anyway.",
+            )
     _print_invoiced_before(project_name, stored_project, project, details)
     asked = []
     if not non_interactive:
@@ -568,8 +796,7 @@ def auto(project_name, force, non_interactive, **options):
             for field in ("user_name", "hourly_rate", "client_name")
             if options[field] is None and _is_missing(details, field)
         ]
-    for field in INVOICE_FIELDS:
-        _ask_field(details, field, options[field], non_interactive=field not in asked)
+    _ask_fields(details, options, asked)
     if not non_interactive:
         _review_invoice(details, project)
     _check_unchanged(project_name, stored_project)
@@ -637,25 +864,16 @@ def mark(project_name, until):
     """
     data, state = load()
     find_project(data, state, project_name)
+    if until:
+        _say_corrections_after(data[project_name], until.date())
     marked = {}
 
     def mark_tasks(data):
         if project_name not in data:
             return data
         project = data[project_name]
-        before_until = {}
-        if until:
-            before_until = digest_handler.collect(
-                {project_name: project},
-                datetime.datetime.min,
-                until + datetime.timedelta(days=1),
-            ).get(project_name, {})
-        for name, info in project["tasks"].items():
-            seconds = invoice_handler.uninvoiced_seconds(info)
-            if until:
-                tracked = before_until.get(name, {}).get("seconds", 0)
-                seconds = min(seconds, tracked - invoice_handler.invoiced_seconds(info))
-            if info["status"] != settings.ABORTED and seconds > 0:
+        for name, seconds in invoice_handler.billable_seconds(project, until).items():
+            if project["tasks"][name]["status"] != settings.ABORTED and seconds > 0:
                 marked[name] = seconds
         invoice_handler.record(project, marked)
         return data
@@ -708,10 +926,7 @@ def manual(tasks, non_interactive, **options):
             if options[field] is None and _is_missing(details, field)
         ]
         questions = [*unsaved, "client_name", "project_title"]
-    for field in INVOICE_FIELDS:
-        _ask_field(
-            details, field, options[field], non_interactive=field not in questions
-        )
+    _ask_fields(details, options, questions)
 
     if not non_interactive and not entered:
         another = True

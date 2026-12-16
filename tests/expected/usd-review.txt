@@ -1,0 +1,18 @@
+
+Invoice 13
+From:    Ada, ada@example.com
+Bill to: Acme
+Project: Site (2026-11-02)
+┏━━━━━━━━━━━━━━━━┳━━━━━━━┳━━━━━━━━━━━━━━━━━━━━┓
+┃ Task           ┃ Hours ┃ Fee at 62.50 USD/h ┃
+┡━━━━━━━━━━━━━━━━╇━━━━━━━╇━━━━━━━━━━━━━━━━━━━━┩
+│ Login Page     │  2.50 │             156.25 │
+│ Feature/Search │  1.51 │              94.38 │
+├────────────────┼───────┼────────────────────┤
+│ Subtotal       │  4.01 │             250.63 │
+│ Discount       │       │              12.50 │
+│ Total          │       │             238.13 │
+└────────────────┴───────┴────────────────────┘
+Foot note: Thanks!
+Left out, because aborted: dropped
+Saved invoice 13: ~/.pytm/invoices/Invoice.html

@@ -237,6 +237,15 @@ makes the last invoice's time billable again.
 Invoices are saved in ``~/.pytm/invoices`` and never overwrite an earlier one.
 A project marked as not billable is only invoiced with ``--force``.
 
+Bill in any currency, with tax and a due date, and give a client its own rate::
+
+    pytm config user --currency EUR --hourly-rate 60 --tax-label VAT --tax-percent 19 --payment-days 14
+    pytm config project PROJECT_NAME --currency GBP --hourly-rate 45
+
+Bill a month after it ended, leaving later time for the next invoice::
+
+    pytm invoice auto PROJECT_NAME --until 2026-11-30
+
 _`Invoices made before 0.0.20`: those versions didn't keep track of what was
 invoiced, so that time would be billed again. Run this once for each project you
 invoiced with one, with the last day you billed::

@@ -7,7 +7,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from html import escape
 
 from PyTM import settings
-from PyTM.core import task_handler
+from PyTM.core import digest_handler, money, task_handler
 from PyTM.core.durations import get_duration_str
 
 # In the invoice itself, so that it looks the same offline and for a client.
@@ -164,6 +164,80 @@ def invoiced_seconds(task):
     return sum(entry["seconds"] for entry in task.get("invoiced", []))
 
 
+def terms(user, meta):
+    """
+    What a project is billed with: `hourly_rate`, `currency`, `tax_label`,
+    `tax_percent` and `payment_days`, as text. A project's own value comes
+    first, then the user's. A rate always goes with its currency: a project
+    billed in another currency than the user's never gets the user's rate,
+    so 50 USD an hour can't quietly become 50 EUR.
+    """
+
+    def own(source, key):
+        return str(source.get(key) or "").strip()
+
+    user_currency = own(user, "currency") or money.DEFAULT_CURRENCY
+    currency = own(meta, "currency") or user_currency
+    if own(meta, "hourly_rate"):
+        hourly_rate = own(meta, "hourly_rate")
+    elif currency == user_currency:
+        hourly_rate = own(user, "hourly_rate")
+    else:
+        hourly_rate = ""
+    picked = {
+        key: own(meta, key) or own(user, key)
+        for key in ("tax_label", "tax_percent", "payment_days")
+    }
+    if picked["tax_percent"].lower() == "none":
+        picked["tax_percent"] = ""
+    return {"hourly_rate": hourly_rate, "currency": currency, **picked}
+
+
+def billable_seconds(project, until=None):
+    """
+    `{task_name: seconds}` that aren't invoiced yet. With `until`, a date,
+    only what was tracked up to the end of that day: a session that passes
+    midnight is cut there.
+    """
+    tracked = {}
+    if until:
+        end = datetime.datetime(until.year, until.month, until.day)
+        tracked = digest_handler.collect(
+            {"": project}, datetime.datetime.min, end + datetime.timedelta(days=1)
+        ).get("", {})
+    result = {}
+    for name, task in project.get("tasks", {}).items():
+        seconds = uninvoiced_seconds(task)
+        if until:
+            before = tracked.get(name, {}).get("seconds", 0)
+            seconds = min(seconds, before - invoiced_seconds(task))
+        result[name] = seconds
+    return result
+
+
+def corrections_after(project, until):
+    """
+    `[(task_name, "YYYY-MM-DD", seconds), ...]`: corrections made after the
+    day `until`, on tasks that still have time to invoice. A correction is
+    dated on the day it was made, not the day it corrects, so a cut at
+    `until` can't tell which side it belongs on.
+    """
+    end = datetime.datetime(until.year, until.month, until.day) + datetime.timedelta(
+        days=1
+    )
+    found = []
+    for name, task in project.get("tasks", {}).items():
+        if task.get("status") == settings.ABORTED or not round(
+            uninvoiced_seconds(task)
+        ):
+            continue
+        for session in task.get("sessions") or []:
+            start = datetime.datetime.fromisoformat(session["start"])
+            if "delta" in session and start >= end:
+                found.append((name, f"{start:%Y-%m-%d}", session["delta"]))
+    return found
+
+
 def uninvoiced_seconds(task):
     """
     Seconds of a task that still have to be invoiced. Negative if the task
@@ -177,21 +251,24 @@ def _is_billable(seconds):
     return _round(seconds / 3600) > 0
 
 
-def billable(project):
+def billable(project, until=None):
     """
     Returns a copy of the project with only the time that hasn't been
     invoiced yet, as of this moment: the invoice that's reviewed is the one
     that gets created. The stored tasks aren't changed, and keep running.
+    With `until`, a date, only the time tracked up to the end of that day.
 
-    Once a project has an invoice, tasks without new time are left out. So is
-    time that rounds to 0.00 hours; it's billed along with later time.
+    Once a project has an invoice, or with `until`, tasks without new time
+    are left out. So is time that rounds to 0.00 hours; it's billed along
+    with later time.
     """
     project = copy.deepcopy(project)
-    invoiced_before = last_invoice(project) is not None
+    leave_out_empty = until is not None or last_invoice(project) is not None
+    seconds_by_task = billable_seconds(project, until)
     tasks = {}
     for name, task in project.get("tasks", {}).items():
-        seconds = uninvoiced_seconds(task)
-        if invoiced_before and not _is_billable(seconds):
+        seconds = seconds_by_task[name]
+        if leave_out_empty and not _is_billable(seconds):
             continue
         task["duration"] = seconds
         if task["status"] == settings.STARTED:
@@ -240,7 +317,7 @@ def forget(project, at):
                 del task["invoiced"]
 
 
-def _display_name(task_name):
+def display_name(task_name):
     return task_name.replace("_", " ").replace("-", " ").title()
 
 
@@ -251,7 +328,7 @@ def find_files(folder, project, project_title):
     it was set, no title but one of its tasks.
     """
     titled = f">Project: {escape(project_title)}</h1>"
-    cells = [f">{escape(_display_name(name))}</td>" for name in project["tasks"]]
+    cells = [f">{escape(display_name(name))}</td>" for name in project["tasks"]]
     found = []
     for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
         if name.endswith(".html"):
@@ -265,44 +342,96 @@ def find_files(folder, project, project_title):
     return found
 
 
-def calculate(project, hourly_rate, discount=0):
+def calculate(
+    project,
+    hourly_rate,
+    discount=0,
+    currency=money.DEFAULT_CURRENCY,
+    tax_percent="",
+):
     """
     Works out every figure on an invoice. Fees are billed from the rounded
     hours shown on it, and the subtotal from the rounded fees, so a client
-    can check them all.
+    can check them all. Tax, if there's a `tax_percent`, is on the subtotal
+    after the discount.
     """
     hourly_rate = Decimal(str(hourly_rate).strip())
-    discount = Decimal(str(discount or 0))
+    discount = money.rounded(Decimal(str(discount or 0)), currency)
     seconds, subtotal, rows = 0, Decimal(0), []
     for name, task in project["tasks"].items():
         if task["status"] == settings.ABORTED:
             continue
         duration = task_handler.total_duration(task)
         hours = _round(duration / 3600)
-        fee = _round(hours * hourly_rate)
+        fee = money.rounded(hours * hourly_rate, currency)
         seconds += int(round(duration))
         subtotal += fee
         rows.append(
             {
                 # Typed by hand, for `invoice manual`, so shown as it is.
-                "name": str(task["name"]) if "name" in task else _display_name(name),
+                "name": str(task["name"]) if "name" in task else display_name(name),
                 "description": str(task.get("description", "-")),
                 "hours": hours,
                 "fee": fee,
             }
         )
+    after_discount = subtotal - discount
+    tax = None
+    if str(tax_percent or "").strip():
+        percent = Decimal(str(tax_percent).strip())
+        # No tax on a discount that's more than the subtotal.
+        base = max(after_discount, Decimal(0))
+        tax = {
+            "percent": percent,
+            "amount": money.rounded(base * percent / 100, currency),
+        }
     return {
         "hourly_rate": hourly_rate,
+        "currency": currency,
         "rows": rows,
         "seconds": seconds,
         "subtotal": subtotal,
         "discount": discount,
-        "total": subtotal - discount,
+        "tax": tax,
+        "total": after_discount + (tax["amount"] if tax else 0),
     }
 
 
-def generate(invoice_number, invoice_texts, user, project, discount=0):
-    figures = calculate(project, user["hourly_rate"], discount)
+def generate(
+    invoice_number,
+    invoice_texts,
+    user,
+    project,
+    discount=0,
+    currency=money.DEFAULT_CURRENCY,
+    tax_label="",
+    tax_percent="",
+    due_date="",
+):
+    figures = calculate(project, user["hourly_rate"], discount, currency, tax_percent)
+    places = money.decimals(currency)
+
+    def priced(value):
+        # USD looks as it always has: the symbol right after the number.
+        if currency == "USD":
+            return f"{value:,.02f}$"
+        return f"{money.formatted(value, currency)} {escape(currency)}"
+
+    due = (
+        f"""\n                    <p class="text-sm">Due: {escape(str(due_date))}</p>"""
+        if str(due_date or "").strip()
+        else ""
+    )
+    tax = figures["tax"]
+    tax_row = (
+        f"""
+                            <tr>
+                                <td class="py-1">{escape(tax_label or "Tax")} ({money.percent(tax["percent"])}%):</td>
+                                <td class="text-right py-1">{priced(tax["amount"])}</td>
+                            </tr>"""
+        if tax
+        else ""
+    )
     texts, user, meta = (
         _escaped(invoice_texts),
         _escaped(user),
@@ -335,7 +464,7 @@ def generate(invoice_number, invoice_texts, user, project, discount=0):
                 </div>
                 <div class="text-right">
                     <p class="text-sm">Invoice {invoice_number}</p>
-                    <p class="text-sm">Date: {datetime.datetime.now().date()}</p>
+                    <p class="text-sm">Date: {datetime.datetime.now().date()}</p>{due}
                     <h2 class="font-semibold">Bill to</h2>
                     {f"<p>{meta['client_name']}</p>" if meta['client_name'] else ''}
                     {f"<p>{meta['client_address']}</p>"if meta['client_address'] else ''}
@@ -366,8 +495,8 @@ def generate(invoice_number, invoice_texts, user, project, discount=0):
                             <td class="p-2 border border-gray-300">{escape(row["name"])}</td>
                             <td class="p-2 border border-gray-300">{escape(row["description"])}</td>
                             <td class="p-2 border border-gray-300">{row["hours"]:,.02f}</td>
-                            <td class="p-2 border border-gray-300">{figures['hourly_rate']:,.02f}$</td>
-                            <td class="p-2 border border-gray-300">{row["fee"]:,.02f}</td>
+                            <td class="p-2 border border-gray-300">{priced(figures['hourly_rate'])}</td>
+                            <td class="p-2 border border-gray-300">{row["fee"]:,.{places}f}</td>
                         </tr>''' for row in figures['rows'])}
                         
                     </tbody>
@@ -379,15 +508,15 @@ def generate(invoice_number, invoice_texts, user, project, discount=0):
                         <table class="w-full">
                             <tr>
                                 <td class="py-1">Subtotal:</td>
-                                <td class="text-right py-1">{figures['subtotal']:,.02f}$</td>
+                                <td class="text-right py-1">{priced(figures['subtotal'])}</td>
                             </tr>
                             <tr>
                                 <td class="py-1">Discount:</td>
-                                <td class="text-right py-1">{figures['discount']:,.02f}$</td>
-                            </tr>
+                                <td class="text-right py-1">{priced(figures['discount'])}</td>
+                            </tr>{tax_row}
                             <tr>
                                 <td class="py-1"><strong>Total:</strong></td>
-                                <td class="text-right py-1">{figures['total']:,.02f}$</td>
+                                <td class="text-right py-1">{priced(figures['total'])}</td>
                             </tr>
                         </table>
                     </div>

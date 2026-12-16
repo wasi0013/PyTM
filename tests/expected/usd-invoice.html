@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Invoice</title>
+    <style>
+    *, ::before, ::after { box-sizing: border-box; border: 0 solid; }
+    html { line-height: 1.5; -webkit-text-size-adjust: 100%; }
+    body {
+        margin: 0;
+        font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+            "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+    }
+    h1, h2, p { margin: 0; font-size: inherit; font-weight: inherit; }
+    img { display: block; max-width: 100%; }
+    table { border-collapse: collapse; text-indent: 0; }
+    .bg-gray-100 { background: #f3f4f6; }
+    .bg-white { background: #fff; }
+    .border { border-width: 1px; }
+    .border-gray-300 { border-color: #d1d5db; }
+    .rounded-lg { border-radius: 0.5rem; }
+    .shadow-lg {
+        box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1),
+            0 4px 6px -2px rgba(0, 0, 0, 0.05);
+    }
+    .flex { display: flex; }
+    .items-center { align-items: center; }
+    .justify-between { justify-content: space-between; }
+    .justify-end { justify-content: flex-end; }
+    .container { width: 100%; }
+    .mx-auto { margin-left: auto; margin-right: auto; }
+    .w-full { width: 100%; }
+    .w-1\/2 { width: 50%; }
+    .p-2 { padding: 0.5rem; }
+    .p-8 { padding: 2rem; }
+    .py-1 { padding-top: 0.25rem; padding-bottom: 0.25rem; }
+    .py-8 { padding-top: 2rem; padding-bottom: 2rem; }
+    .mt-4 { margin-top: 1rem; }
+    .mb-4 { margin-bottom: 1rem; }
+    .mr-4 { margin-right: 1rem; }
+    .text-left { text-align: left; }
+    .text-right { text-align: right; }
+    .text-sm { font-size: 0.875rem; line-height: 1.25rem; }
+    .text-2xl { font-size: 1.5rem; line-height: 2rem; }
+    .font-semibold { font-weight: 600; }
+    @media (min-width: 640px) { .container { max-width: 640px; } }
+    @media (min-width: 768px) { .container { max-width: 768px; } }
+    @media (min-width: 1024px) { .container { max-width: 1024px; } }
+    @media (min-width: 1280px) { .container { max-width: 1280px; } }
+    @media (min-width: 1536px) { .container { max-width: 1536px; } }
+    @media print {
+        .bg-gray-100 { background: none; }
+        .shadow-lg { box-shadow: none; }
+        tr { break-inside: avoid; }
+    }
+    </style>
+</head>
+<body class="bg-gray-100">
+    <div class="container mx-auto py-8">
+        <div class="bg-white rounded-lg shadow-lg p-8">
+            <div class="flex justify-between">
+                <div class="flex items-center">
+                    
+                    <div>
+                        <h1 class="text-2xl font-semibold">Ada</h1>
+                        
+                        <p>ada@example.com</p>
+                        
+                        
+                        </div>
+                </div>
+                <div class="text-right">
+                    <p class="text-sm">Invoice 13</p>
+                    <p class="text-sm">Date: 2026-12-03</p>
+                    <h2 class="font-semibold">Bill to</h2>
+                    <p>Acme</p>
+                    
+                    
+                    
+                    
+                </div>
+            </div>
+            <div class="text-left mb-4">
+                <h1 class="text-2xl font-semibold">Project: Site</h1>
+                <p>Date: 2026-11-02</p>
+                <p>Duration: 4 hours 00 mins 32 secs</p>
+            </div>
+            <div class="mt-4">
+                <table class="w-full border border-gray-300">
+                    <thead>
+                        <tr>
+                            <th class="p-2 border border-gray-300">Task</th>
+                            <th class="p-2 border border-gray-300">Description</th>
+                            <th class="p-2 border border-gray-300">Hours</th>
+                            <th class="p-2 border border-gray-300">Hourly Rate</th>
+                            <th class="p-2 border border-gray-300">Fee</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+
+                        <tr>
+                            <td class="p-2 border border-gray-300">Login Page</td>
+                            <td class="p-2 border border-gray-300">-</td>
+                            <td class="p-2 border border-gray-300">2.50</td>
+                            <td class="p-2 border border-gray-300">62.50$</td>
+                            <td class="p-2 border border-gray-300">156.25</td>
+                        </tr>
+<tr>
+                            <td class="p-2 border border-gray-300">Feature/Search</td>
+                            <td class="p-2 border border-gray-300">-</td>
+                            <td class="p-2 border border-gray-300">1.51</td>
+                            <td class="p-2 border border-gray-300">62.50$</td>
+                            <td class="p-2 border border-gray-300">94.38</td>
+                        </tr>
+                        
+                    </tbody>
+                </table>
+            </div>
+            <div class="mt-4">
+                <div class="flex justify-end">
+                    <div class="w-1/2">
+                        <table class="w-full">
+                            <tr>
+                                <td class="py-1">Subtotal:</td>
+                                <td class="text-right py-1">250.63$</td>
+                            </tr>
+                            <tr>
+                                <td class="py-1">Discount:</td>
+                                <td class="text-right py-1">12.50$</td>
+                            </tr>
+                            <tr>
+                                <td class="py-1"><strong>Total:</strong></td>
+                                <td class="text-right py-1">238.13$</td>
+                            </tr>
+                        </table>
+                    </div>
+                </div>
+            </div>
+            <div class="mt-4">
+                <p class="text-left text-sm">Thanks!</p>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

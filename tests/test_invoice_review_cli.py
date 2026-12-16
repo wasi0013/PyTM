@@ -9,6 +9,7 @@ from rich.prompt import Prompt
 
 from PyTM import settings
 from PyTM.cli import cli
+from PyTM.commands.invoice import INVOICE_FIELDS
 from PyTM.core import data_handler
 
 REVIEW = "\nCreate this invoice? (y)es, (e)dit, (n)o"
@@ -126,7 +127,8 @@ def test_editing_changes_this_invoice_only(known, pytm_home):
         (REVIEW, "maybe"),
         (REVIEW, "y"),
     )
-    assert "Type a number from 1 to 18." in output
+    # Every field, and the one line of tracked time, which can be renamed.
+    assert f"Type a number from 1 to {len(INVOICE_FIELDS) + 1}." in output
     assert "Hourly rate must be" in output
     assert "Type y, e or n." in output
     assert "100.00" in output and "120.00" in output  # before and after
