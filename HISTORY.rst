@@ -121,6 +121,19 @@ History
 * added tests for invoice handler.
 * updated make command to update README coverage percentage while testing.
 
+0.0.22 (unreleased)
+-------------------
+
+* ``pytm backup list`` shows the backups of your time data, and
+  ``pytm backup restore BACKUP`` brings one back. Restoring is itself backed
+  up, so it can be undone.
+* ``pytm backup restore --from URL`` sets PyTM up on a new computer from your
+  backup remote. Anything already in ``~/.pytm`` is moved aside, not deleted.
+* a timer that was running when a backup was made is stopped at that time
+  when the backup is restored, instead of counting every hour since.
+* restoring a backup made before an invoice warns that the invoice's time
+  becomes billable again, and says how to keep it from being billed twice.
+
 0.0.21 (unreleased)
 -------------------
 

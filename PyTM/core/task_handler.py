@@ -102,17 +102,20 @@ def create(data, project_name, task_name):
     return data
 
 
-def pause(data, project_name, task_name):
+def pause(data, project_name, task_name, now=None):
     """Pause the task.
 
     No-op unless the task is currently running: pausing an already
     paused/finished/aborted task must not raise (ambient hooks may call
     this redundantly) and must not overwrite a terminal status.
+
+    `now` is when the timer stopped, in the same form as the stored times.
+    Defaults to the current time.
     """
     if data.get(project_name):
         task = data.get(project_name)["tasks"].get(task_name)
         if task and task.get("status") == settings.STARTED:
-            now = f"{datetime.datetime.now()}"
+            now = now or f"{datetime.datetime.now()}"
             since = task.get("since")
             if since:
                 task["duration"] += calculate_duration(now, since)
@@ -120,6 +123,26 @@ def pause(data, project_name, task_name):
             task["status"] = settings.PAUSED
             task["since"] = ""
     return data
+
+
+def pause_running_at(data, when):
+    """
+    Pauses every running task as it stood at `when`, a stored-time string,
+    and returns `[(project_name, task_name), ...]`. For data brought back
+    from a backup: a timer running in it would otherwise count every hour
+    since the backup was taken. A task started after `when` gets no time.
+    """
+    stopped = []
+    for project_name, task_name, _ in running_tasks(data):
+        since = data[project_name]["tasks"][task_name].get("since")
+        end = when
+        if since and datetime.datetime.fromisoformat(
+            since
+        ) > datetime.datetime.fromisoformat(when):
+            end = since
+        pause(data, project_name, task_name, now=end)
+        stopped.append((project_name, task_name))
+    return stopped
 
 
 def finish(data, project_name, task_name):

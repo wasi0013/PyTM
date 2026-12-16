@@ -60,7 +60,7 @@ def _lock_path(path):
     return f"{path}.lock"
 
 
-def _atomic_write(data, path):
+def _atomic_write(data, path, notify=True):
     """
     Writes `data` to `path` without ever leaving a partial/corrupt file
     behind: the JSON is written to a temp file in the same directory,
@@ -80,7 +80,8 @@ def _atomic_write(data, path):
         if os.path.exists(tmp_path):
             os.remove(tmp_path)
         raise
-    _notify_backup(path)
+    if notify:
+        _notify_backup(path)
 
 
 def _notify_backup(path):
@@ -171,14 +172,15 @@ def locked(path=None, timeout=-1):
     return FileLock(_lock_path(path), timeout=timeout)
 
 
-def write_unlocked(data, path=None):
+def write_unlocked(data, path=None, backup=True):
     """
     Writes `data` to `path` atomically without acquiring the lock. For
     use only inside a `with locked(path):` block; everywhere else, use
-    `save_data`.
+    `save_data`. With `backup=False` the automatic backup commit is left
+    to the caller, who wants to write its own commit message.
     """
     path = _default_path(path)
     if data is None:
         return
     os.makedirs(_directory_of(path), exist_ok=True)
-    _atomic_write(data, path)
+    _atomic_write(data, path, notify=backup)

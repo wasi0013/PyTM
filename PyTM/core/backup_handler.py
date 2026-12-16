@@ -188,6 +188,66 @@ def push(repo_root, name=None, branch=None, timeout=15):
     return True, f"Pushed {branch} to {name}."
 
 
+def file_history(repo_root, filename, limit):
+    """
+    The latest `limit` commits that changed `filename`, newest first, as
+    `[{"hash", "date", "message"}, ...]`. Empty if git fails.
+    """
+    result = _run_git(
+        ["log", f"-n{int(limit)}", "--format=%H%x1f%cI%x1f%s", "--", filename],
+        repo_root,
+    )
+    if result is None or result.returncode != 0:
+        return []
+    commits = []
+    for line in result.stdout.splitlines():
+        sha, date, message = line.split("\x1f", 2)
+        commits.append({"hash": sha, "date": date, "message": message})
+    return commits
+
+
+def find_commit(repo_root, ref):
+    """
+    `{"hash", "date", "message"}` of the commit `ref` names (a hash, a
+    short hash, `HEAD~2`...), or None if there's no such commit.
+    """
+    if not ref or ref.startswith("-"):
+        return None
+    result = _run_git(
+        ["log", "-1", "--format=%H%x1f%cI%x1f%s", f"{ref}^{{commit}}", "--"],
+        repo_root,
+    )
+    if result is None or result.returncode != 0 or not result.stdout.strip():
+        return None
+    sha, date, message = result.stdout.strip().split("\x1f", 2)
+    return {"hash": sha, "date": date, "message": message}
+
+
+def file_at(repo_root, sha, filename):
+    """The text of `filename` as of commit `sha`, or None if it wasn't there."""
+    result = _run_git(["show", f"{sha}:{filename}"], repo_root)
+    if result is None or result.returncode != 0:
+        return None
+    return result.stdout
+
+
+def clone(url, destination, timeout=120):
+    """
+    Clones `url` into `destination`, which must not exist yet or be empty.
+    Returns `(ok, message)`.
+    """
+    result = _run_git(
+        ["clone", "--quiet", "--", url, destination],
+        os.path.dirname(os.path.abspath(destination)),
+        timeout=timeout,
+    )
+    if result is None:
+        return False, "git clone failed to run or timed out."
+    if result.returncode != 0:
+        return False, (result.stderr or result.stdout or "git clone failed").strip()
+    return True, ""
+
+
 def last_commit_info(repo_root):
     result = _run_git(["log", "-1", "--format=%H%x1f%cI%x1f%s"], repo_root)
     if result is None or result.returncode != 0 or not result.stdout.strip():

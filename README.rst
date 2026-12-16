@@ -199,16 +199,18 @@ configured or pushed to unless you explicitly ask.
 
     pytm backup disable
 
-**Restoring on a new machine** (after a lost/stolen laptop, say) is a
-plain git clone — there's no separate ``pytm backup restore`` command,
-because none is needed::
+* See the backups of your time data, and bring one back. Restoring is
+  itself backed up, and PyTM prints the command that undoes it::
 
-    git clone git@github.com:you/pytm-backup.git ~/.pytm
+    pytm backup list
+    pytm backup restore 1a2b3c4d
 
-Git refuses to do this if ``~/.pytm`` already has files in it, which happens
-once you've run ``pytm`` on that machine. Move the folder out of the way first::
+**Restoring on a new machine** (after a lost/stolen laptop, say)::
 
-    mv ~/.pytm ~/.pytm.old
+    pytm backup restore --from git@github.com:you/pytm-backup.git
+
+Anything already in ``~/.pytm`` there is moved aside, not deleted. A timer
+that was running when the backup was made is stopped at that time.
 
 If you never configured a remote, commit-only backup protects against a
 corrupted write or an accidental ``rm``, but not against losing the
