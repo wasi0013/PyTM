@@ -30,5 +30,9 @@ WEEKDAYS = (
 )
 DEFAULT_WEEK_START = "saturday"
 
+# Invoices
+DEFAULT_INVOICE_TITLE = "Invoice"
+DEFAULT_INVOICE_NUMBER = "13"
+
 # `pytm backup`
 DEFAULT_BACKUP_REMOTE = "origin"

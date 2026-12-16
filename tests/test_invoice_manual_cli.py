@@ -10,7 +10,8 @@ from click.testing import CliRunner
 from rich.prompt import Confirm, Prompt
 
 from PyTM import settings
-from PyTM.cli import INVOICE_FIELDS, cli
+from PyTM.cli import cli
+from PyTM.commands.invoice import INVOICE_FIELDS
 from PyTM.core import data_handler
 
 REVIEW = "\nCreate this invoice? (y)es, (e)dit, (n)o"
@@ -49,7 +50,9 @@ def manual(pytm_home, monkeypatch):
     have to be exactly what is asked. None accepts the default.
     """
     run("config", "user", "--name", "Ada", "--hourly-rate", "50")
-    monkeypatch.setattr("PyTM.cli.webbrowser.open", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "PyTM.commands.invoice.webbrowser.open", lambda *args, **kwargs: None
+    )
 
     def manual(*conversation, options=(), exit_code=0):
         script = list(conversation)

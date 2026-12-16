@@ -37,7 +37,9 @@ def review(pytm_home, monkeypatch):
     run("start", "design", "-p", "site")
     run("task", "edit", "design", "--duration", "2")
     run("task", "pause")
-    monkeypatch.setattr("PyTM.cli.webbrowser.open", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        "PyTM.commands.invoice.webbrowser.open", lambda *args, **kwargs: None
+    )
 
     def review(*conversation, options=(), exit_code=0):
         script = list(conversation)
