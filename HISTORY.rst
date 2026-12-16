@@ -121,20 +121,7 @@ History
 * added tests for invoice handler.
 * updated make command to update README coverage percentage while testing.
 
-0.0.22 (unreleased)
--------------------
-
-* ``pytm backup list`` shows the backups of your time data, and
-  ``pytm backup restore BACKUP`` brings one back. Restoring is itself backed
-  up, so it can be undone.
-* ``pytm backup restore --from URL`` sets PyTM up on a new computer from your
-  backup remote. Anything already in ``~/.pytm`` is moved aside, not deleted.
-* a timer that was running when a backup was made is stopped at that time
-  when the backup is restored, instead of counting every hour since.
-* restoring a backup made before an invoice warns that the invoice's time
-  becomes billable again, and says how to keep it from being billed twice.
-
-0.0.21 (unreleased)
+0.0.21 (2026-12-16)
 -------------------
 
 * **Invoices are complete in themselves.** The logo and the styling are now in
@@ -162,6 +149,16 @@ History
   longer undo a change saved at the same moment by another terminal or by the
   shell hook, such as the task it just switched to. `hook link` also no longer
   pauses a project that another terminal started while it ran.
+* **Backups can be restored.** `pytm backup list` shows the backups of your
+  time data, and
+  `pytm backup restore BACKUP` brings one back. Restoring is itself backed
+  up, so it can be undone.
+* `pytm backup restore --from URL` sets PyTM up on a new computer from your
+  backup remote. Anything already in `~/.pytm` is moved aside, not deleted.
+* a timer that was running when a backup was made is stopped at that time
+  when the backup is restored, instead of counting every hour since.
+* restoring a backup made before an invoice warns that the invoice's time
+  becomes billable again, and says how to keep it from being billed twice.
 * for contributors: releases are only uploaded to PyPI if the tests pass, and
   the contributing guide, `make` commands and tox checks work again.
 
