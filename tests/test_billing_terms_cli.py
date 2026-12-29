@@ -7,7 +7,7 @@ import datetime
 
 import pytest
 from click.testing import CliRunner
-from rich.prompt import Prompt
+from rich.prompt import Confirm, Prompt
 
 from PyTM import settings
 from PyTM.cli import cli
@@ -218,6 +218,37 @@ def test_a_project_in_another_currency_needs_its_own_rate(api):
     output = run("config", "project", "api", "--currency", "GBP", exit_code=1)
     assert "billed in GBP needs its own hourly rate" in output
     assert "currency" not in data_handler.load_data()["api"].get("meta", {})
+
+
+def test_changing_a_project_currency_needs_a_new_rate(api):
+    run("config", "project", "api", "--hourly-rate", "70")
+    before = data_handler.load_data()["api"]["meta"]
+
+    output = run("config", "project", "api", "--currency", "JPY", exit_code=1)
+    assert "--hourly-rate too, in JPY" in output
+    assert data_handler.load_data()["api"]["meta"] == before
+
+    run("config", "project", "api", "--currency", "JPY", "--hourly-rate", "9000")
+    run("invoice", "auto", "api", "--non-interactive")
+    assert cell("Subtotal:", "85,500 JPY") in invoice_file(api)
+
+
+def test_changing_currency_does_not_suggest_the_old_project_rate(api, monkeypatch):
+    run("config", "project", "api", "--hourly-rate", "70")
+
+    def ask(message, default=None, **kwargs):
+        if message.startswith("Currency,"):
+            return "JPY"
+        if message == "Hourly rate in JPY":
+            assert default == ""
+            return "9000"
+        return default
+
+    monkeypatch.setattr(Prompt, "ask", ask)
+    monkeypatch.setattr(Confirm, "ask", ask)
+    run("config", "project", "api")
+    meta = data_handler.load_data()["api"]["meta"]
+    assert (meta["hourly_rate"], meta["currency"]) == ("9000", "JPY")
 
 
 def test_a_project_rate_in_its_own_currency(api):
