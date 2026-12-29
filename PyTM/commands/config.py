@@ -502,6 +502,15 @@ def config_project(
     if answers["currency"].strip():
         answers["currency"] = parse_currency(answers["currency"])
     billed_in = answers["currency"] or yours
+    saved_rate = str(meta.get("hourly_rate") or "").strip()
+    saved_currency = meta.get("currency") or yours
+    if saved_rate and billed_in != saved_currency and hourly_rate is None:
+        if non_interactive:
+            fail(
+                f"The project's hourly rate {saved_rate} is in {saved_currency}.",
+                f"Pass --hourly-rate too, in {billed_in}.",
+            )
+        saved_rate = ""  # Don't offer the old rate in the new currency.
 
     def check_rate(value):
         if not str(value).strip() and billed_in != yours:
@@ -515,7 +524,7 @@ def config_project(
         hourly_rate,
         f"Hourly rate in {billed_in}"
         + (", empty for yours" if billed_in == yours else ""),
-        meta.get("hourly_rate", ""),
+        saved_rate,
         non_interactive,
         check=check_rate,
     ).strip()
